@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 from .media import extract_audio
@@ -31,6 +32,14 @@ def _add_nvidia_dll_dirs() -> None:
                 os.environ["PATH"] = str(sub) + os.pathsep + os.environ.get("PATH", "")
             except OSError:
                 pass
+
+
+def _has_cuda() -> bool:
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _load_wav(audio: Path):
@@ -69,15 +78,20 @@ def transcribe(video: Path, work_dir: Path, cfg: dict) -> list[dict]:
     lang = tcfg.get("language", "he")
     audio = extract_audio(video, work_dir / "audio.wav")
     device = tcfg.get("device", "auto")
-    log.info("🎙️ מתמלל עם %s (בפעם הראשונה המודל יורד – זה יכול לקחת זמן)...", tcfg["model"])
+    t0 = time.time()
+    used = "cpu" if device == "cpu" else ("cuda" if _has_cuda() else "cpu")
+    log.info("🎙️ מתמלל על %s...", "כרטיס המסך 🚀" if used == "cuda" else "המעבד (איטי) 🐢")
     try:
-        result = _run(tcfg["model"], device, tcfg.get("compute_type", "auto"), audio, lang)
+        result = _run(tcfg["model"], used,
+                      tcfg.get("compute_type", "auto") if used == "cuda" else "int8", audio, lang)
     except Exception as e:  # noqa: BLE001
-        if device == "cpu":
+        if used == "cpu":
             raise
-        log.warning("התמלול על כרטיס המסך נכשל (%s) – עובר למעבד (יותר איטי)", e)
+        log.warning("🐢 התמלול על כרטיס המסך נכשל (%s) – עובר למעבד (הרבה יותר איטי)", str(e)[:150])
+        used = "cpu"
         result = _run(tcfg["model"], "cpu", "int8", audio, lang)
     cache.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     audio.unlink(missing_ok=True)
-    log.info("✅ תמלול הסתיים: %d קטעים", len(result))
+    log.info("✅ תמלול הסתיים תוך %.1f דקות (על %s)", (time.time() - t0) / 60,
+             "כרטיס המסך" if used == "cuda" else "המעבד")
     return result

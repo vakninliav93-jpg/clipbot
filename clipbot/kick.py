@@ -42,18 +42,34 @@ def is_live(slug: str) -> tuple[bool, dict | None]:
         return False, None
 
 
+# מפתחות/שרתים ש-Kick השתמשו בהם לצ'אט (הראשון שעובד נשמר ל-_working_pusher)
+_PUSHER_FALLBACKS = [("32cbd69e4b950bf97679", "us2"), ("eb1d5f283081a78b932c", "us2"),
+                     ("32cbd69e4b950bf97679", "mt1"), ("eb1d5f283081a78b932c", "mt1")]
+_working_pusher: list[tuple[str, str]] = []
+
+
 class ChatLogger:
     """מתחבר לצ'אט של Kick (Pusher websocket) וכותב כל הודעה עם חותמת זמן לקובץ JSONL."""
 
     def __init__(self, chatroom_id: int, out_file: Path, pusher_key: str, cluster: str):
         self.chatroom_id = chatroom_id
         self.out_file = out_file
-        self.url = (
-            f"wss://ws-{cluster}.pusher.com/app/{pusher_key}"
-            "?protocol=7&client=js&version=8.4.0&flash=false"
-        )
+        # Kick מחליפים מדי פעם את המפתח/השרת של הצ'אט – מנסים כמה אפשרויות ונשארים עם מה שעובד
+        self.options = list(dict.fromkeys([(pusher_key, cluster)] + _PUSHER_FALLBACKS))
+        self.url = self._url(*(_working_pusher[0] if _working_pusher else self.options[0]))
+        self._last_warn = 0.0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+
+    @staticmethod
+    def _url(key: str, cluster: str) -> str:
+        return (f"wss://ws-{cluster}.pusher.com/app/{key}"
+                "?protocol=7&client=js&version=8.4.0&flash=false")
+
+    def _next_option(self) -> None:
+        cur = next((o for o in self.options if self._url(*o) == self.url), self.options[0])
+        nxt = self.options[(self.options.index(cur) + 1) % len(self.options)]
+        self.url = self._url(*nxt)
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -75,7 +91,8 @@ class ChatLogger:
                     "event": "pusher:subscribe",
                     "data": {"auth": "", "channel": f"chatrooms.{self.chatroom_id}.v2"},
                 }))
-                log.info("מחובר לצ'אט (chatroom %s)", self.chatroom_id)
+                log.debug("מתחבר לצ'אט (chatroom %s)", self.chatroom_id)
+                announced = False
                 with self.out_file.open("a", encoding="utf-8") as f:
                     while not self._stop.is_set():
                         try:
@@ -95,6 +112,12 @@ class ChatLogger:
                         if msg.get("event") == "pusher:ping":
                             ws.send(json.dumps({"event": "pusher:pong", "data": {}}))
                             continue
+                        if msg.get("event") == "pusher_internal:subscription_succeeded" and not announced:
+                            announced = True
+                            opt = next((o for o in self.options if self._url(*o) == self.url), None)
+                            if opt:
+                                _working_pusher[:] = [opt]
+                            log.info("💬 מחובר לצ'אט (chatroom %s)", self.chatroom_id)
                         if "ChatMessageEvent" not in msg.get("event", ""):
                             continue
                         data = msg["data"] if isinstance(msg["data"], dict) else json.loads(msg["data"])
@@ -110,7 +133,16 @@ class ChatLogger:
                 if not self._stop.is_set():
                     fails = getattr(self, "_fails", 0) + 1
                     self._fails = fails
-                    wait = min(300, 10 * fails)
-                    if fails <= 3 or fails % 10 == 0:
-                        log.warning("חיבור הצ'אט נפל (%s), מנסה שוב בעוד %d שניות", e, wait)
+                    if "4001" in str(e) or "not in this cluster" in str(e):
+                        self._next_option()  # מפתח/שרת לא נכון – מנסים את הבא מיד
+                        wait = 5 if fails < len(self.options) else min(600, 30 * fails)
+                    else:
+                        wait = min(300, 10 * fails)
+                    # הצ'אט רק עוזר לבחור רגעים – לא מציפים את היומן: הודעה אחת לשעה לכל צ'אט
+                    if time.time() - self._last_warn > 3600:
+                        self._last_warn = time.time()
+                        log.warning("💬 הצ'אט של chatroom %s לא מתחבר כרגע (%s). ההקלטה ממשיכה כרגיל.",
+                                    self.chatroom_id, str(e)[:80])
+                    else:
+                        log.debug("chat retry %s: %s", self.chatroom_id, e)
                     time.sleep(wait)

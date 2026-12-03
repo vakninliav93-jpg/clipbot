@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 import logging
 from pathlib import Path
 
@@ -30,14 +31,17 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
     out_dir.mkdir(parents=True, exist_ok=True)
 
     total = media.duration(video)
-    log.info("מעבד את %s (%.0f דקות)", folder.name, total / 60)
+    log.info("⚙️ מעבד את %s (%.0f דקות וידאו)", folder.name, total / 60)
+    t_all = time.time()
 
     loud_cache = work / "loudness.json"
     if loud_cache.exists():
         loud = json.loads(loud_cache.read_text())
     else:
+        t0 = time.time()
         loud = media.loudness_per_second(video)
         loud_cache.write_text(json.dumps(loud))
+        log.info("🔊 ניתוח עוצמת קול: %.1f דקות", (time.time() - t0) / 60)
 
     segments: list[dict] = []
     try:
@@ -56,17 +60,21 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
             return []
     (work / "skipped.json").unlink(missing_ok=True)
 
+    t0 = time.time()
     clips = highlights.select_highlights(video, folder, segments, loud, meta, streamer, total, cfg)
-    log.info("נבחרו %d קליפים", len(clips))
+    log.info("🧠 נבחרו %d קליפים (%.1f דקות)", len(clips), (time.time() - t0) / 60)
 
     for i, c in enumerate(clips, 1):
         base = out_dir / f"{i:02d}_{c['kind']}_{_safe(c['title'])}"
         mp4 = base.with_suffix(".mp4")
         jpg = base.with_suffix(".jpg")
+        t0 = time.time()
         if c["kind"] == "short":
             editor.cut_short(video, c["start_sec"], c["end_sec"], mp4, segments, cfg)
         else:
             editor.cut_long(video, c["start_sec"], c["end_sec"], mp4)
+        t_cut = time.time() - t0
+        t0 = time.time()
         try:
             c.update(thumbnail.make_thumbnail(video, c["start_sec"], c["end_sec"], c["thumbnail_text"],
                                               jpg, cfg, badge=streamer, title=c["title"],
@@ -75,10 +83,12 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
             log.warning("טאמבנייל נכשל: %s", e)
         c["file"], c["thumbnail"], c["source"] = str(mp4), str(jpg), str(video)
         c["streamer"], c["slug"] = streamer, slug
-        log.info("  ✂️  %s (%s, %.0fs)", c["title"], c["kind"], c["end_sec"] - c["start_sec"])
+        log.info("  ✂️  %s (%s, %.0fs) – חיתוך %.0f שנ', טאמבנייל %.0f שנ'", c["title"], c["kind"],
+                 c["end_sec"] - c["start_sec"], t_cut, time.time() - t0)
 
     manifest = out_dir / "clips.json"
     manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("🏁 סיימתי את %s תוך %.1f דקות", folder.name, (time.time() - t_all) / 60)
 
     if upload and cfg.get("youtube", {}).get("auto_upload"):
         upload_clips(manifest, cfg, slug)
