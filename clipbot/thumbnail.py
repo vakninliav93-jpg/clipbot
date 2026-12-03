@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, features
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, features
 
 log = logging.getLogger("clipbot.thumbnail")
 W, H = 1280, 720
@@ -85,7 +85,7 @@ AI_PROMPT = """אתה מעצב טאמבניילים ליוטיוב לערוץ ק
 מצורפות {n} תמונות ממוספרות (0 עד {last}) מתוך הקליף "{title}" – {kind}.
 1. בחר את התמונה הכי טובה לטאמבנייל: הפרצוף של הסטרימר גדול, חד וברור, עם הבעה חזקה
    (צחוק, הלם, צעקה, התרגשות), עיניים פתוחות, מסתכל בערך למצלמה. לא תמונה מטושטשת או מתנועעת.
-2. כתוב טקסט לטאמבנייל בעברית: 2–4 מילים, חזק ומסקרן, בלי אימוג'י, בלי לחזור על כל הכותרת.
+2. כתוב טקסט לטאמבנייל בעברית: 2–3 מילים (לכל היותר 4), חזק ומסקרן, בלי אימוג'י, בלי לחזור על כל הכותרת.
    הצעה ראשונית: "{text}" – אפשר לשפר.
 3. בחר צבע שמתאים לאווירה: green (כללי/Kick), red (דרמה/כעס/הלם), yellow (מצחיק),
    blue (רגוע/מידע), purple (מסתורי/משחק), orange (התרגשות)."""
@@ -186,31 +186,50 @@ def _cutout(img: Image.Image) -> Image.Image | None:
     return out.crop(a.getbbox())
 
 
-def _cutout_at(img: Image.Image, focus: tuple[float, float]) -> Image.Image | None:
-    """גוזר רק את האדם שהפנים שלו בנקודה focus (אם יש עוד מישהו ליד – הוא לא נכנס)."""
+def _person_prior(size: tuple[int, int], face: tuple[float, float, float, float]) -> Image.Image:
+    """אזור שבו "מותר" לאדם להיות: ראש סביב הפנים + גוף מתחת. מה שמחוץ לזה (כיסא, לוגו,
+    צ'אט, חלונות של אנשים אחרים) נמחק גם אם ה-AI חשב שזה חלק מהאדם."""
+    W, H = size
+    fx, fy, fw, fh = face
+    cx = fx + fw / 2
+    m = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(m)
+    # ראש (כולל שיער/אוזניות)
+    d.ellipse([cx - fw * 1.05, fy - fh * 0.75, cx + fw * 1.05, fy + fh * 1.25], fill=255)
+    # צוואר וגוף – מתרחב כלפי מטה
+    chin = fy + fh * 0.95
+    d.polygon([(cx - fw * 0.55, chin), (cx + fw * 0.55, chin),
+               (cx + fw * 2.0, chin + fh * 1.1), (cx + fw * 2.0, H), (cx - fw * 2.0, H),
+               (cx - fw * 2.0, chin + fh * 1.1)], fill=255)
+    return m.filter(ImageFilter.GaussianBlur(fw * 0.08))
+
+
+def _cutout_at(img: Image.Image, face: tuple[float, float, float, float]) -> Image.Image | None:
+    """גוזר רק את האדם שהפנים שלו בתיבה face (אם יש עוד מישהו ליד – הוא לא נכנס)."""
     out = _remove_bg(img)
     if out is None:
         return None
     a = out.getchannel("A").point(lambda v: 255 if v > 128 else 0)
+    a = ImageChops.multiply(a, _person_prior(img.size, face)).point(lambda v: 255 if v > 128 else 0)
     if a.getbbox() is None:
         return None
     try:
         import cv2
         import numpy as np
         arr = (np.array(a) > 0).astype("uint8")
+        arr = cv2.morphologyEx(arr, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))  # סוגר חורים
         n, labels, stats, cents = cv2.connectedComponentsWithStats(arr)
-        fx = min(max(int(focus[0]), 0), img.width - 1)
-        fy = min(max(int(focus[1]), 0), img.height - 1)
+        fx = int(min(max(face[0] + face[2] / 2, 0), img.width - 1))
+        fy = int(min(max(face[1] + face[3] / 2, 0), img.height - 1))
         keep = int(labels[fy, fx])
-        if keep == 0 and n > 1:  # הנקודה נפלה ברקע – הגוש הקרוב אליה
-            d = [((cents[i][0] - fx) ** 2 + (cents[i][1] - fy) ** 2, i) for i in range(1, n)]
-            keep = min(d)[1]
+        if keep == 0 and n > 1:
+            keep = min(((cents[i][0] - fx) ** 2 + (cents[i][1] - fy) ** 2, i) for i in range(1, n))[1]
         if keep == 0:
             return None
         a = Image.fromarray(np.where(labels == keep, 255, 0).astype("uint8"))
     except Exception:  # noqa: BLE001
         pass
-    out.putalpha(a.filter(ImageFilter.GaussianBlur(1)))
+    out.putalpha(a.filter(ImageFilter.GaussianBlur(1.2)))
     return out.crop(a.getbbox())
 
 
@@ -313,44 +332,65 @@ def _pop(img: Image.Image) -> Image.Image:
 
 # ---------- שני סגנונות ----------
 
+def _hex(c) -> tuple:
+    if isinstance(c, tuple):
+        return c
+    c = c.lstrip("#")
+    return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
 def _style_ai(frame: Image.Image, person: Image.Image, text: str, cfg: dict, palette: tuple,
               badge: str | None) -> Image.Image:
     accent, dark, mid = palette
-    # רקע: הפריים מטושטש + גרדיאנט צבעוני + קרני אור
-    bg = _cover(frame).filter(ImageFilter.GaussianBlur(18))
-    bg = ImageEnhance.Brightness(bg).enhance(0.55)
-    grad = Image.new("RGB", (W, H), dark)
-    gmask = Image.linear_gradient("L").rotate(90).resize((W, H))  # כהה משמאל, בהיר מימין
-    grad = Image.composite(Image.new("RGB", (W, H), mid), grad, gmask)
-    bg = Image.blend(bg, grad, 0.6)
+    acc = _hex(accent)
+    # רקע: מה שקרה בלייב (מטושטש קצת כדי שלא יתחרה בפרצוף) + צבע + הארה מאחורי הסטרימר
+    bg = _pop(_cover(frame)).filter(ImageFilter.GaussianBlur(7))
+    bg = ImageEnhance.Brightness(bg).enhance(0.7)
+    grad = Image.composite(Image.new("RGB", (W, H), _hex(mid)), Image.new("RGB", (W, H), _hex(dark)),
+                           Image.linear_gradient("L").rotate(90).resize((W, H)))
+    bg = Image.blend(bg, grad, 0.45)
+    cx, cy = int(W * 0.72), int(H * 0.42)
     rays = Image.new("L", (W, H), 0)
     rd = ImageDraw.Draw(rays)
-    cx, cy = int(W * 0.72), int(H * 0.45)
-    for k in range(0, 360, 20):
-        rd.pieslice([cx - 1400, cy - 1400, cx + 1400, cy + 1400], k, k + 8, fill=40)
-    bg = Image.composite(Image.new("RGB", (W, H), accent), bg, rays.filter(ImageFilter.GaussianBlur(6)))
+    for k in range(0, 360, 18):
+        rd.pieslice([cx - 1500, cy - 1500, cx + 1500, cy + 1500], k, k + 7, fill=34)
+    bg = Image.composite(Image.new("RGB", (W, H), acc), bg, rays.filter(ImageFilter.GaussianBlur(5)))
+    spot = Image.radial_gradient("L").resize((900, 900)).point(lambda v: max(0, 150 - v))
+    glow_l = Image.new("L", (W, H), 0)
+    glow_l.paste(spot, (cx - 450, cy - 450))
+    bg = Image.composite(Image.new("RGB", (W, H), (255, 255, 255)), bg, glow_l.filter(ImageFilter.GaussianBlur(40)))
+    vign = Image.radial_gradient("L").resize((W, H)).point(lambda v: max(0, v - 120))
+    bg = Image.composite(Image.new("RGB", (W, H), (0, 0, 0)), bg, vign)
+    bg = bg.convert("RGBA")
 
-    # הסטרימר: גדול, בצד ימין, עם מסגרת לבנה וצל
-    scale = (H * 0.96) / person.height
-    if person.width * scale > W * 0.62:
-        scale = (W * 0.62) / person.width
+    # הסטרימר: גדול, צמוד לתחתית בצד ימין, מסגרת לבנה + זוהר בצבע
+    scale = H * 1.0 / person.height
+    if person.width * scale > W * 0.6:
+        scale = W * 0.6 / person.width
     p = _pop(person.convert("RGBA")).resize((int(person.width * scale), int(person.height * scale)),
                                            Image.LANCZOS)
+    p = ImageEnhance.Brightness(p).enhance(1.06)
     alpha = p.getchannel("A")
-    pad = 30
+    pad = 40
     big = Image.new("L", (p.width + 2 * pad, p.height + 2 * pad), 0)
     big.paste(alpha, (pad, pad))
-    outline = big.filter(ImageFilter.MaxFilter(17)).filter(ImageFilter.GaussianBlur(1.5))
-    shadow = big.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(18))
-    px = W - p.width - 20 - pad
-    py = H - p.height - pad + 6
-    bg.paste(Image.new("RGB", big.size, "black"), (px + 14, py + 14), shadow)
-    bg.paste(Image.new("RGB", big.size, "white"), (px, py), outline)
-    bg.paste(p, (px + pad, py + pad), p)
+    outline = big.filter(ImageFilter.MaxFilter(15)).filter(ImageFilter.GaussianBlur(1.2))
+    halo = big.filter(ImageFilter.MaxFilter(31)).filter(ImageFilter.GaussianBlur(22))
+    shadow = big.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(20))
+    px = W - p.width - 10 - pad
+    py = H - p.height - pad + 4
+    bg.paste(Image.new("RGBA", big.size, acc + (255,)), (px, py), halo)
+    bg.paste(Image.new("RGBA", big.size, (0, 0, 0, 255)), (px + 12, py + 16), shadow)
+    bg.paste(Image.new("RGBA", big.size, (255, 255, 255, 255)), (px, py), outline)
+    bg.alpha_composite(p, (px + pad, py + pad))
 
-    # טקסט בצד שמאל (לא מכסה את הפנים)
-    text_right = max(W * 0.5, px + pad - 10)
-    _draw_text_block(bg, text, cfg, (30, 120, int(min(text_right, W * 0.62)), H - 40), accent, max_lines=3)
+    # טקסט בצד שמאל, מוטה קצת (נראה יותר "חי")
+    text_right = int(min(max(W * 0.5, px + pad - 10), W * 0.62))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    _draw_text_block(layer, text, cfg, (30, 110, text_right, H - 50), accent, max_lines=3)
+    layer = layer.rotate(4, resample=Image.BICUBIC, center=(text_right // 2, H // 2))
+    bg.alpha_composite(layer)
+    bg = bg.convert("RGB")
     if badge:
         _badge(bg, badge, cfg, accent, left=True)
     return bg
@@ -366,13 +406,41 @@ def _style_classic(frame: Image.Image, text: str, cfg: dict, accent: str, badge:
     return img
 
 
-def _enhance_small(img: Image.Image, min_h: int = 720) -> Image.Image:
-    """מצלמה קטנה בפינה → מגדילים בעדינות ומחדדים, כדי שהפרצוף לא ייראה מטושטש."""
-    if img.height < min_h:
-        k = min_h / img.height
-        img = img.resize((int(img.width * k), min_h), Image.LANCZOS)
-        img = img.filter(ImageFilter.UnsharpMask(radius=2, percent=120, threshold=2))
-    return img
+_sr_session = None
+SR_MODEL = Path(__file__).parent / "models" / "esrgan_x4.onnx"
+
+
+def _ai_upscale(img: Image.Image) -> Image.Image | None:
+    """הגדלה פי 4 עם AI (Real-ESRGAN) – פרטים חדים במקום מריחה."""
+    global _sr_session
+    if not SR_MODEL.exists():
+        return None
+    try:
+        import numpy as np
+        import onnxruntime as ort
+        if _sr_session is None:
+            _sr_session = ort.InferenceSession(str(SR_MODEL), providers=ort.get_available_providers())
+        x = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
+        y = _sr_session.run(None, {"input": x.transpose(2, 0, 1)[None]})[0][0]
+        y = (np.clip(y, 0, 1).transpose(1, 2, 0) * 255).round().astype("uint8")
+        return Image.fromarray(y)
+    except Exception as e:  # noqa: BLE001
+        log.debug("AI upscale failed: %s", e)
+        return None
+
+
+def _enhance_small(img: Image.Image, min_h: int = 900) -> Image.Image:
+    """מצלמה קטנה בפינה → הגדלה חכמה עם AI כדי שהפרצוף ייראה חד."""
+    if img.height >= min_h:
+        return img
+    src = img
+    if src.height > 450:  # מספיק פי 2–3; מקטינים קצת לפני כדי שזה יהיה מהיר
+        src = src.resize((int(src.width * 450 / src.height), 450), Image.LANCZOS)
+    up = _ai_upscale(src)
+    if up is None:
+        up = img.resize((int(img.width * min_h / img.height), min_h), Image.LANCZOS)
+        return up.filter(ImageFilter.UnsharpMask(radius=2, percent=120, threshold=2))
+    return up.resize((int(up.width * min_h / up.height), min_h), Image.LANCZOS)
 
 
 def make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, cfg: dict,
@@ -441,7 +509,7 @@ def make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, 
         big = _enhance_small(shot)
         if focus is not None:
             k = big.height / shot.height
-            person = _cutout_at(big, (focus[0] * k, focus[1] * k))
+            person = _cutout_at(big, tuple(v * k for v in focus))
         else:
             person = _cutout(big)
     if person is not None:

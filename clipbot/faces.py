@@ -263,7 +263,7 @@ def auto_reference(video: Path, work: Path):
 
 
 def shots_of(video: Path, start: float, end: float, ref, n: int = 20) -> list[tuple]:
-    """[(חיתוך ראש-וכתפיים, (x, y) של מרכז הפנים בתוך החיתוך)] – רק של מי שדומה ל-ref."""
+    """[(חיתוך ראש-וכתפיים, (x, y, w, h) של הפנים בתוך החיתוך)] – רק של מי שדומה ל-ref."""
     with tempfile.TemporaryDirectory() as td:
         frames = _sample(video, n, Path(td), start, end)
     scored = []
@@ -273,11 +273,11 @@ def shots_of(video: Path, start: float, end: float, ref, n: int = 20) -> list[tu
             sim = similar(ref, emb)
             if sim < SAME_PERSON:
                 continue  # מישהו אחר (אורח, שיחה, דמות במשחק)
-            x0, x1 = max(0, x - w * 1.1), min(W, x + w * 2.1)
-            y0, y1 = max(0, y - h * 0.8), min(H, y + h * 2.8)
+            x0, x1 = max(0, x - w * 1.4), min(W, x + w * 2.4)
+            y0, y1 = max(0, y - h * 0.9), min(H, y + h * 3.0)
             crop = im.crop((int(x0), int(y0), int(x1), int(y1)))
             face = im.crop((int(x), int(y), int(x + w), int(y + h)))
             score = sim * 2 + conf + min(sharpness(face), 400) / 400 + min(w / 200, 1)
-            scored.append((score, crop, (x + w / 2 - int(x0), y + h / 2 - int(y0))))
+            scored.append((score, crop, (x - int(x0), y - int(y0), w, h)))
     scored.sort(key=lambda s: -s[0])
     return [(c, f) for _, c, f in scored]
