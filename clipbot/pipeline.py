@@ -6,7 +6,7 @@ import time
 import logging
 from pathlib import Path
 
-from . import editor, highlights, intro, media, thumbnail, transcribe, youtube
+from . import editor, highlights, intro, media, progress, thumbnail, transcribe, youtube
 
 log = logging.getLogger("clipbot.pipeline")
 
@@ -33,6 +33,8 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
     total = media.duration(video)
     log.info("⚙️ מעבד את %s (%.0f דקות וידאו)", folder.name, total / 60)
     t_all = time.time()
+    fresh = not (work / "transcript.json").exists()   # רק עיבוד מלא מלמד את המהירות
+    progress.start(folder.name, total / 60)
 
     loud_cache = work / "loudness.json"
     if loud_cache.exists():
@@ -45,7 +47,9 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
 
     segments: list[dict] = []
     try:
-        segments = transcribe.transcribe(video, work, cfg)
+        progress.update(folder.name, "transcribe")
+        segments = transcribe.transcribe(video, work, cfg,
+                                         on_progress=lambda f: progress.update(folder.name, "transcribe", f))
     except Exception as e:  # noqa: BLE001
         log.warning("תמלול נכשל (%s) – ממשיך בלי תמלול", e)
 
@@ -57,9 +61,11 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
             log.info("😴 בקטע %s כמעט לא מדברים (%.1f מילים לדקה) – נראה שהסטרימר ישן/AFK. מדלג.",
                      folder.name, wpm)
             (work / "skipped.json").write_text(json.dumps({"reason": "quiet", "wpm": wpm}))
+            progress.finish(folder.name)
             return []
     (work / "skipped.json").unlink(missing_ok=True)
 
+    progress.update(folder.name, "select")
     t0 = time.time()
     clips = highlights.select_highlights(video, folder, segments, loud, meta, streamer, total, cfg)
     log.info("🧠 נבחרו %d קליפים (%.1f דקות)", len(clips), (time.time() - t0) / 60)
@@ -71,6 +77,7 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
         hype = loud
 
     for i, c in enumerate(clips, 1):
+        progress.update(folder.name, "clips", (i - 1) / max(1, len(clips)))
         base = out_dir / f"{i:02d}_{c['kind']}_{_safe(c['title'])}"
         mp4 = base.with_suffix(".mp4")
         jpg = base.with_suffix(".jpg")
@@ -102,6 +109,7 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
     manifest = out_dir / "clips.json"
     manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
     log.info("🏁 סיימתי את %s תוך %.1f דקות", folder.name, (time.time() - t_all) / 60)
+    progress.finish(folder.name, learn=fresh)
 
     if upload and cfg.get("youtube", {}).get("auto_upload"):
         upload_clips(manifest, cfg, slug)

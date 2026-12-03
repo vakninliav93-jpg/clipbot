@@ -18,7 +18,7 @@ from flask import Flask, abort, jsonify, request, send_file
 ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 
-from . import branding, intro, thumbnail, updater, youtube  # noqa: E402
+from . import branding, intro, media, progress, thumbnail, updater, youtube  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
 from .pipeline import upload_one  # noqa: E402
 from .service import ClipService, LogBuffer  # noqa: E402
@@ -112,14 +112,17 @@ def state():
                      "has_clips": (Path(cfg["paths"]["output"]) / d.name / "clips.json").exists(),
                      "processing": d.name in service.processing,
                      "queued": d.name in service.queued,
+                     "progress": progress.info(d.name) if d.name in service.processing else None,
                      "skipped": (Path(cfg["paths"]["work"]) / d.name / "skipped.json").exists()})
     total, used, free = shutil.disk_usage(ROOT)
+    eta = queue_eta()
     quota = youtube.DailyQuota(Path(cfg["paths"]["work"]) / "upload_quota.json",
                                cfg["youtube"].get("max_uploads_per_day", 6))
     return jsonify({
         "running": service.running,
         "streamers": streamers,
         "recordings": recs,
+        "eta": eta,
         "logs": list(logbuf.lines)[-120:],
         "disk_free_gb": round(free / 1e9, 1),
         "youtube": {"has_secret": Path(cfg["youtube"]["client_secrets_file"]).exists(),
@@ -144,6 +147,34 @@ def state():
         },
         "update": update_info,
     })
+
+
+_dur_cache: dict[str, float] = {}
+
+
+def _video_min(name: str) -> float:
+    if name not in _dur_cache:
+        d = Path(cfg["paths"]["recordings"]) / name
+        vid = next((f for f in d.iterdir() if f.suffix in (".ts", ".mp4", ".mkv")), None) if d.exists() else None
+        try:
+            _dur_cache[name] = media.duration(vid) / 60 if vid else 0.0
+        except Exception:  # noqa: BLE001
+            _dur_cache[name] = 0.0
+    return _dur_cache[name]
+
+
+def queue_eta() -> dict | None:
+    """כמה זמן עד שכל מה שבתור מעובד (בהתחשב בכמה מעבדים במקביל)."""
+    if not (service.processing or service.queued):
+        return None
+    left = sum((progress.info(n) or {}).get("left_min", progress.estimate_min(_video_min(n)))
+               for n in list(service.processing))
+    left += sum(progress.estimate_min(_video_min(n)) for n in list(service.queued))
+    workers = max(1, int(cfg.get("processing", {}).get("workers", 2)))
+    par = min(workers, len(service.processing) + len(service.queued))
+    minutes = left / max(1, par)
+    return {"minutes": round(minutes, 1), "done_at": time.time() + minutes * 60,
+            "count": len(service.processing) + len(service.queued)}
 
 
 @app.post("/api/watch")

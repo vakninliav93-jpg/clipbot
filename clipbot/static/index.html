@@ -119,6 +119,7 @@
     </div>
 
     <h2>הקלטות</h2>
+    <div id="etaBox" style="display:none;margin:-4px 0 12px;padding:10px 14px;border-radius:12px;background:rgba(255,176,32,.12);color:var(--amber);font-weight:600"></div>
     <div class="card" style="padding:4px 12px"><table><thead><tr><th>הקלטה</th><th>כותרת הלייב</th><th>גודל</th><th>מצב</th><th></th></tr></thead><tbody id="recs"></tbody></table></div>
 
     <h2>מה קורה עכשיו</h2>
@@ -298,7 +299,7 @@ async function load() {
 
   $("recs").innerHTML = S.recordings.map(r => {
     let st = !r.finished ? `<span class="badge rec"><span class="dot pulse"></span>מוקלט עכשיו</span>`
-      : r.processing ? `<span class="badge proc"><span class="dot pulse"></span>מעבד</span>`
+      : r.processing ? `<span class="badge proc"><span class="dot pulse"></span>מעבד${r.progress ? ` · ${r.progress.percent}% · נשאר ${fmtMin(r.progress.left_min)}` : ""}</span>`
       : r.queued ? `<span class="badge proc">ממתין לעיבוד</span>`
       : r.skipped ? `<span class="badge" title="כמעט לא דיברו בקטע הזה – נראה שהסטרימר ישן">😴 דילגתי (שקט)</span>`
       : r.has_clips ? `<span class="badge ok">קליפים מוכנים</span>` : `<span class="badge">לא עובד</span>`;
@@ -306,6 +307,12 @@ async function load() {
       <button class="btn small danger" onclick="deleteRec('${esc(r.name)}')">מחק</button>` : "";
     return `<tr><td style="direction:ltr;text-align:right">${esc(r.name)}</td><td>${esc(r.title)}</td><td>${(r.size_mb/1000).toFixed(1)}GB</td><td>${st}</td><td><div class="row" style="justify-content:flex-end">${act}</div></td></tr>`;
   }).join("") || `<tr><td colspan="5" class="empty">עדיין אין הקלטות. הפעל את המעקב (למעלה משמאל) וכל לייב יוקלט אוטומטית.</td></tr>`;
+
+  const E = $("etaBox");
+  if (S.eta) {
+    const at = new Date(S.eta.done_at * 1000).toLocaleTimeString("he-IL", {hour: "2-digit", minute: "2-digit"});
+    E.style.display = ""; E.textContent = `⏳ ${S.eta.count === 1 ? "הקלטה אחת" : S.eta.count + " הקלטות"} בעיבוד ובתור · הכל יסתיים בעוד ${fmtMin(S.eta.minutes)} (בערך ב-${at}) · הערכה – מתעדכנת תוך כדי`;
+  } else E.style.display = "none";
 
   const L = $("logs"), atBottom = L.scrollTop + L.clientHeight >= L.scrollHeight - 10;
   L.textContent = S.logs.join("\n");
@@ -380,6 +387,12 @@ async function applyUpdate() {
   }, 3000);
 }
 
+function fmtMin(m) {
+  m = Math.max(1, Math.round(m));
+  if (m < 60) return `~${m} דק'`;
+  const h = Math.floor(m / 60), r = m % 60;
+  return `~${h === 1 ? "שעה" : h === 2 ? "שעתיים" : h + " שעות"}${r ? ` ו-${r} דק'` : ""}`;
+}
 function fillSettings() {
   const s = S.settings;
   $("s_privacy").value = s.privacy; $("s_auto").checked = s.auto_upload;

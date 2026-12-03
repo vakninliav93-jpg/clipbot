@@ -52,13 +52,18 @@ def _load_wav(audio: Path):
     return data.astype(np.float32) / 32768.0
 
 
-def _run(model_name: str, device: str, compute_type: str, audio: Path, language: str) -> list[dict]:
+def _run(model_name: str, device: str, compute_type: str, audio: Path, language: str,
+         on_progress=None) -> list[dict]:
     from faster_whisper import WhisperModel
 
     model = WhisperModel(model_name, device=device, compute_type=compute_type)
-    segments, _ = model.transcribe(_load_wav(audio), language=language, word_timestamps=True, vad_filter=True)
+    wav = _load_wav(audio)
+    length = max(1.0, len(wav) / 16000)
+    segments, _ = model.transcribe(wav, language=language, word_timestamps=True, vad_filter=True)
     result = []
     for s in segments:  # התמלול קורה בפועל בזמן הלולאה הזאת
+        if on_progress:
+            on_progress(s.end / length)
         result.append({
             "start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip(),
             "words": [{"start": round(w.start, 2), "end": round(w.end, 2), "word": w.word}
@@ -67,7 +72,7 @@ def _run(model_name: str, device: str, compute_type: str, audio: Path, language:
     return result
 
 
-def transcribe(video: Path, work_dir: Path, cfg: dict) -> list[dict]:
+def transcribe(video: Path, work_dir: Path, cfg: dict, on_progress=None) -> list[dict]:
     """מחזיר רשימת קטעים: {start, end, text, words:[{start,end,word}]}. נשמר במטמון."""
     cache = work_dir / "transcript.json"
     if cache.exists():
@@ -83,13 +88,13 @@ def transcribe(video: Path, work_dir: Path, cfg: dict) -> list[dict]:
     log.info("🎙️ מתמלל על %s...", "כרטיס המסך 🚀" if used == "cuda" else "המעבד (איטי) 🐢")
     try:
         result = _run(tcfg["model"], used,
-                      tcfg.get("compute_type", "auto") if used == "cuda" else "int8", audio, lang)
+                      tcfg.get("compute_type", "auto") if used == "cuda" else "int8", audio, lang, on_progress)
     except Exception as e:  # noqa: BLE001
         if used == "cpu":
             raise
         log.warning("🐢 התמלול על כרטיס המסך נכשל (%s) – עובר למעבד (הרבה יותר איטי)", str(e)[:150])
         used = "cpu"
-        result = _run(tcfg["model"], "cpu", "int8", audio, lang)
+        result = _run(tcfg["model"], "cpu", "int8", audio, lang, on_progress)
     cache.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     audio.unlink(missing_ok=True)
     log.info("✅ תמלול הסתיים תוך %.1f דקות (על %s)", (time.time() - t0) / 60,

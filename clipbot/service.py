@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import kick, pipeline, recorder
+from . import kick, pipeline, progress, recorder
 
 log = logging.getLogger("clipbot.service")
 
@@ -169,6 +169,7 @@ class ClipService:
                 except OSError:
                     pass
             finally:
+                progress.finish(folder.name)
                 self.processing.discard(folder.name)
 
     def _too_short(self, folder: Path) -> bool:
