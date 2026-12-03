@@ -443,7 +443,7 @@ def _enhance_small(img: Image.Image, min_h: int = 900) -> Image.Image:
     return up.resize((int(up.width * min_h / up.height), min_h), Image.LANCZOS)
 
 
-def make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, cfg: dict,
+def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, cfg: dict,
                    badge: str | None = None, title: str = "", use_ai: bool = True,
                    work: Path | None = None, slug: str | None = None) -> dict:
     """יוצר טאמבנייל. מחזיר את מה שה-AI בחר (טקסט/צבע/סגנון) כדי לשמור בקליף.
@@ -520,3 +520,12 @@ def make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, 
         style = "classic"
     img.save(out, "JPEG", quality=92)
     return {"thumbnail_text": final_text, "thumb_style": style, "thumb_ai": bool(ai)}
+
+
+_THUMB_LOCK = __import__("threading").Lock()
+
+
+def make_thumbnail(*args, **kwargs) -> dict:
+    """עוטף: כשמעבדים כמה הקלטות במקביל – טאמבנייל אחד בכל פעם (מודלי הפנים משותפים)."""
+    with _THUMB_LOCK:
+        return _make_thumbnail(*args, **kwargs)

@@ -40,6 +40,9 @@ highlights:
   short_min_sec: 20
   short_max_sec: 59
 
+processing:
+  workers: 2        # כמה הקלטות לעבד במקביל (1 אם המחשב נתקע)
+
 editing:
   burn_subtitles_on_shorts: true
   font_file: ""                 # ריק = Rubik (מצורף לתוכנה)

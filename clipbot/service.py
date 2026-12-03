@@ -38,7 +38,11 @@ class ClipService:
         self._last_done: dict[str, float] = {}
         self._cv = threading.Condition()
         self._lock = threading.Lock()
-        threading.Thread(target=self._worker, daemon=True).start()
+        # כמה הקלטות מעבדים במקביל (כרטיס מסך עם 12GB מחזיק 2 בנוחות)
+        n = max(1, int(cfg.get("processing", {}).get("workers", 2)))
+        for _ in range(n):
+            threading.Thread(target=self._worker, daemon=True).start()
+        log.info("⚙️ מעבד עד %d הקלטות במקביל", n)
 
     # ---------- מעקב ----------
     def start(self) -> None:
@@ -137,17 +141,19 @@ class ClipService:
             while not (self._urgent or self._pending):
                 self._cv.wait()
             if self._urgent:
-                return self._urgent.pop(0)
+                folder = self._urgent.pop(0)
+                self._last_done[self._slug_of(folder)] = time.time()
+                return folder
             slugs = {self._slug_of(f) for f in self._pending}
             slug = min(slugs, key=lambda s: self._last_done.get(s, 0))
             folder = max((f for f in self._pending if self._slug_of(f) == slug), key=lambda f: f.name)
             self._pending.remove(folder)
+            self._last_done[slug] = time.time()  # כך העובד השני יבחר סטרימר אחר
             return folder
 
     def _worker(self) -> None:
         while True:
             folder = self._next()
-            self._last_done[self._slug_of(folder)] = time.time()
             self.queued.discard(folder.name)
             self.processing.add(folder.name)
             try:
