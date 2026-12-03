@@ -6,7 +6,7 @@ import time
 import logging
 from pathlib import Path
 
-from . import editor, highlights, media, thumbnail, transcribe, youtube
+from . import editor, highlights, intro, media, thumbnail, transcribe, youtube
 
 log = logging.getLogger("clipbot.pipeline")
 
@@ -64,6 +64,12 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
     clips = highlights.select_highlights(video, folder, segments, loud, meta, streamer, total, cfg)
     log.info("🧠 נבחרו %d קליפים (%.1f דקות)", len(clips), (time.time() - t0) / 60)
 
+    try:  # לתקציר בפתיח: איפה היו הרגעים הכי חמים
+        hype = highlights.hype_curve(
+            highlights.chat_rate(folder / "chat.jsonl", meta.get("started_at", 0), int(total) + 1), loud)
+    except Exception:  # noqa: BLE001
+        hype = loud
+
     for i, c in enumerate(clips, 1):
         base = out_dir / f"{i:02d}_{c['kind']}_{_safe(c['title'])}"
         mp4 = base.with_suffix(".mp4")
@@ -72,7 +78,14 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
         if c["kind"] == "short":
             editor.cut_short(video, c["start_sec"], c["end_sec"], mp4, segments, cfg)
         else:
-            editor.cut_long(video, c["start_sec"], c["end_sec"], mp4)
+            ok = False
+            try:
+                ok = intro.cut_long_with_intro(video, c["start_sec"], c["end_sec"], mp4, cfg, hype,
+                                               streamer, c["title"], work)
+            except Exception as e:  # noqa: BLE001
+                log.warning("הפתיח נכשל (%s) – חותך בלי פתיח", e)
+            if not ok:
+                editor.cut_long(video, c["start_sec"], c["end_sec"], mp4)
         t_cut = time.time() - t0
         t0 = time.time()
         try:

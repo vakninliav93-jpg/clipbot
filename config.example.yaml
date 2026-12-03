@@ -44,6 +44,7 @@ processing:
   workers: 2        # כמה הקלטות לעבד במקביל (1 אם המחשב נתקע)
 
 editing:
+  long_intro: {teaser: true, logo: true, like_sub: true}   # פתיח לסרטונים ארוכים
   burn_subtitles_on_shorts: true
   font_file: ""                 # ריק = Rubik (מצורף לתוכנה)
 

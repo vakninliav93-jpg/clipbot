@@ -262,6 +262,21 @@ def auto_reference(video: Path, work: Path):
     return best
 
 
+def _matches(im: Image.Image, ref) -> list[tuple]:
+    """פרצופים בתמונה שדומים ל-ref. אם המצלמה של הסטרימר קטנה (למשל בפינה של משחק),
+    מגדילים את התמונה פי 2 ופי 3 ומנסים שוב – פרצוף קטן מדי לא מזוהה."""
+    for k in (1, 2, 3):
+        big = im if k == 1 else im.resize((im.width * k, im.height * k), Image.LANCZOS)
+        found = []
+        for x, y, w, h, conf, emb in faces_with_ids(big):
+            sim = similar(ref, emb)
+            if sim >= SAME_PERSON:  # אחרת – מישהו אחר (אורח, שיחה, דמות במשחק)
+                found.append((x / k, y / k, w / k, h / k, conf, emb, sim))
+        if found:
+            return found
+    return []
+
+
 def shots_of(video: Path, start: float, end: float, ref, n: int = 20) -> list[tuple]:
     """[(חיתוך ראש-וכתפיים, (x, y, w, h) של הפנים בתוך החיתוך)] – רק של מי שדומה ל-ref."""
     with tempfile.TemporaryDirectory() as td:
@@ -269,10 +284,7 @@ def shots_of(video: Path, start: float, end: float, ref, n: int = 20) -> list[tu
     scored = []
     for im in frames:
         W, H = im.size
-        for x, y, w, h, conf, emb in faces_with_ids(im):
-            sim = similar(ref, emb)
-            if sim < SAME_PERSON:
-                continue  # מישהו אחר (אורח, שיחה, דמות במשחק)
+        for x, y, w, h, conf, emb, sim in _matches(im, ref):
             x0, x1 = max(0, x - w * 1.4), min(W, x + w * 2.4)
             y0, y1 = max(0, y - h * 0.9), min(H, y + h * 3.0)
             crop = im.crop((int(x0), int(y0), int(x1), int(y1)))

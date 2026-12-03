@@ -169,6 +169,7 @@
         <input id="s_key" type="password" placeholder="sk-ant-..." style="direction:ltr">
         <div class="hint">מקבלים ב-<a href="https://console.anthropic.com/" target="_blank">console.anthropic.com</a> ← API Keys. בלי מפתח – הבחירה נעשית לפי הצ'אט ועוצמת הקול.</div>
         <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="s_thumbai" style="width:auto"> 🎨 טאמבניילים עם AI (בוחר את הפרצוף הכי טוב, גוזר את הסטרימר וכותב טקסט)</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="s_intro" style="width:auto"> 🎬 פתיח לסרטונים ארוכים (תקציר של הרגעים הכי טובים + לוגו הערוץ + "תנו לייק והירשמו")</label>
         <div class="row">
           <div style="flex:1"><label>סרטונים ארוכים מכל לייב</label><input id="s_long" type="number" min="0" max="10"></div>
           <div style="flex:1"><label>שורטס מכל לייב</label><input id="s_shorts" type="number" min="0" max="20"></div>
@@ -207,6 +208,12 @@
         <select id="b_theme"><option value="blue">כחול-צהוב</option><option value="purple">סגול-ורוד</option><option value="red">אדום-שחור</option></select>
         <div class="row" style="margin-top:12px"><button class="btn primary" onclick="makeBranding()">🎨 צור תמונות</button></div>
         <div id="b_out" style="margin-top:12px"></div>
+        <div style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,.08)">
+          <b>🖼️ הלוגו של הערוץ שלך</b> <span id="logoHint" class="hint"></span>
+          <div class="hint">מופיע בפתיח של הסרטונים הארוכים ובחלונית "תנו לייק". העלה את אותה תמונה שיש בערוץ היוטיוב.</div>
+          <input type="file" id="logo_file" accept="image/*" style="margin-top:8px">
+          <button class="btn small" style="margin-top:8px" onclick="uploadLogo()">העלה לוגו</button>
+        </div>
         <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">רוצה לשפר את הזיהוי? העלה תמונה ברורה של הפנים של כל סטרימר</summary>
           <select id="b_slug" style="margin-top:8px"></select>
           <input type="file" id="b_file" accept="image/*" style="margin-top:8px">
@@ -346,6 +353,12 @@ async function uploadFace() {
   const r = await fetch("/api/branding/face/" + $("b_slug").value, {method: "POST", body: fd});
   toast(r.ok ? "התמונה נשמרה – לחץ שוב 'צור תמונות'" : "ההעלאה נכשלה", !r.ok);
 }
+async function uploadLogo() {
+  const f = $("logo_file").files[0]; if (!f) return toast("בחר תמונה קודם", true);
+  const fd = new FormData(); fd.append("file", f);
+  const r = await fetch("/api/branding/logo", {method: "POST", body: fd});
+  toast(r.ok ? "הלוגו נשמר ✓ – יופיע בסרטונים הארוכים הבאים" : "ההעלאה נכשלה", !r.ok); load();
+}
 async function checkUpdate() {
   const u = await api("/api/update/check", {});
   toast(!u.configured ? "קודם צריך להדביק קישור GitHub ולשמור" : u.error ? "לא הצלחתי לבדוק עדכונים" :
@@ -375,7 +388,8 @@ function fillSettings() {
   $("s_days").value = s.delete_after_days; $("s_chunk").value = s.chunk_minutes; $("s_model").value = s.transcription_model;
   $("claudeHint").textContent = s.has_claude_key ? "✓ יש מפתח שמור" : "אין מפתח עדיין";
   $("s_thumbai").checked = s.thumb_ai; $("s_repo").value = s.update_repo ? "https://github.com/" + s.update_repo : "";
-  $("s_autoupd").checked = s.auto_update;
+  $("s_autoupd").checked = s.auto_update; $("s_intro").checked = s.long_intro;
+  $("logoHint").textContent = s.has_logo ? "✓ הועלה" : "(עוד לא הועלה)";
   $("b_slug").innerHTML = S.streamers.map(x => `<option value="${esc(x.slug)}">${esc(x.display_name)}</option>`).join("");
 }
 
@@ -384,7 +398,7 @@ async function saveSettings() {
     privacy: $("s_privacy").value, auto_upload: $("s_auto").checked, use_claude: $("s_claude").checked,
     max_long_clips: +$("s_long").value, max_shorts: +$("s_shorts").value, stream_quality: $("s_quality").value,
     delete_after_days: +$("s_days").value, chunk_minutes: +$("s_chunk").value, transcription_model: $("s_model").value, claude_key: $("s_key").value,
-    thumb_ai: $("s_thumbai").checked, auto_update: $("s_autoupd").checked, update_repo: $("s_repo").value });
+    thumb_ai: $("s_thumbai").checked, long_intro: $("s_intro").checked, auto_update: $("s_autoupd").checked, update_repo: $("s_repo").value });
   $("s_key").value = ""; toast("ההגדרות נשמרו ✓"); load();
 }
 async function uploadSecret() {

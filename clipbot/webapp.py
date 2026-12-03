@@ -18,7 +18,7 @@ from flask import Flask, abort, jsonify, request, send_file
 ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 
-from . import branding, thumbnail, updater, youtube  # noqa: E402
+from . import branding, intro, thumbnail, updater, youtube  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
 from .pipeline import upload_one  # noqa: E402
 from .service import ClipService, LogBuffer  # noqa: E402
@@ -137,6 +137,8 @@ def state():
             "delete_after_days": cfg["watch"].get("delete_recording_after_days", 1),
             "chunk_minutes": cfg["watch"].get("chunk_minutes", 120),
             "thumb_ai": cfg["thumbnail"].get("use_ai", True),
+            "long_intro": all(intro.settings(cfg).values()),
+            "has_logo": bool(list((Path(cfg["paths"]["output"]) / "_branding").glob("channel_logo.*"))),
             "update_repo": cfg["updates"].get("repo", ""),
             "auto_update": cfg["updates"].get("auto", True),
         },
@@ -323,6 +325,9 @@ def settings():
         cfg["youtube"]["privacy"] = b["privacy"]
     if "thumb_ai" in b:
         cfg["thumbnail"]["use_ai"] = bool(b["thumb_ai"])
+    if "long_intro" in b:
+        on = bool(b["long_intro"])
+        cfg.setdefault("editing", {})["long_intro"] = {"teaser": on, "logo": on, "like_sub": on}
     if "auto_update" in b:
         cfg["updates"]["auto"] = bool(b["auto_update"])
     if "update_repo" in b:
@@ -382,6 +387,22 @@ def upload_face(slug):
     for old in d.glob(f"{slug}.*"):
         old.unlink()
     f.save(d / f"{slug}.{ext}")
+    return jsonify(ok=True)
+
+
+@app.post("/api/branding/logo")
+def upload_logo():
+    """הלוגו של הערוץ – מופיע בפתיח של הסרטונים הארוכים ובחלונית 'תנו לייק'."""
+    f = request.files.get("file")
+    ext = ((f.filename if f else "").rsplit(".", 1)[-1] or "").lower()
+    if not f or ext not in ("png", "jpg", "jpeg", "webp"):
+        return jsonify(ok=False, error="צריך תמונה (jpg/png)"), 400
+    d = Path(cfg["paths"]["output"]) / "_branding"
+    d.mkdir(parents=True, exist_ok=True)
+    for old in d.glob("channel_logo.*"):
+        old.unlink()
+    f.save(d / f"channel_logo.{ext}")
+    log.info("🖼️ לוגו הערוץ נשמר – יופיע בפתיח של הסרטונים הארוכים")
     return jsonify(ok=True)
 
 
