@@ -6,3 +6,4 @@ __pycache__/
 *.zip
 example_*
 screen_*
+clipbot/models/sface.onnx

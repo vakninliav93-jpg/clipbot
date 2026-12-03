@@ -186,6 +186,34 @@ def _cutout(img: Image.Image) -> Image.Image | None:
     return out.crop(a.getbbox())
 
 
+def _cutout_at(img: Image.Image, focus: tuple[float, float]) -> Image.Image | None:
+    """גוזר רק את האדם שהפנים שלו בנקודה focus (אם יש עוד מישהו ליד – הוא לא נכנס)."""
+    out = _remove_bg(img)
+    if out is None:
+        return None
+    a = out.getchannel("A").point(lambda v: 255 if v > 128 else 0)
+    if a.getbbox() is None:
+        return None
+    try:
+        import cv2
+        import numpy as np
+        arr = (np.array(a) > 0).astype("uint8")
+        n, labels, stats, cents = cv2.connectedComponentsWithStats(arr)
+        fx = min(max(int(focus[0]), 0), img.width - 1)
+        fy = min(max(int(focus[1]), 0), img.height - 1)
+        keep = int(labels[fy, fx])
+        if keep == 0 and n > 1:  # הנקודה נפלה ברקע – הגוש הקרוב אליה
+            d = [((cents[i][0] - fx) ** 2 + (cents[i][1] - fy) ** 2, i) for i in range(1, n)]
+            keep = min(d)[1]
+        if keep == 0:
+            return None
+        a = Image.fromarray(np.where(labels == keep, 255, 0).astype("uint8"))
+    except Exception:  # noqa: BLE001
+        pass
+    out.putalpha(a.filter(ImageFilter.GaussianBlur(1)))
+    return out.crop(a.getbbox())
+
+
 # ---------- טקסט ----------
 
 def _font(cfg: dict, size: int) -> ImageFont.FreeTypeFont:
@@ -349,17 +377,26 @@ def _enhance_small(img: Image.Image, min_h: int = 720) -> Image.Image:
 
 def make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, cfg: dict,
                    badge: str | None = None, title: str = "", use_ai: bool = True,
-                   work: Path | None = None) -> dict:
+                   work: Path | None = None, slug: str | None = None) -> dict:
     """יוצר טאמבנייל. מחזיר את מה שה-AI בחר (טקסט/צבע/סגנון) כדי לשמור בקליף.
 
-    חשוב: על הטאמבנייל מופיע רק הפרצוף של הסטרימר עצמו – נלקח מאזור המצלמה שלו,
-    כך שדמויות מהמשחק או אנשים אחרים על המסך לא ייכנסו.
+    חשוב: על הטאמבנייל מופיע רק הסטרימר עצמו. המערכת מזהה את הפנים שלו
+    (לפי תמונה שלו, או מי שמופיע הכי הרבה בלייב) ומדלגת על אורחים, אנשים בשיחה ודמויות במשחק.
     """
     from . import faces
 
     tcfg = cfg.get("thumbnail", {})
     want_cut = tcfg.get("cutout", True)
-    cam = faces.find_cam(video, work) if (work and want_cut) else None
+
+    ref = None
+    if want_cut and work:
+        try:
+            ref = faces.reference(slug, cfg) if slug else None
+            if ref is None:
+                ref = faces.auto_reference(video, work)
+        except Exception as e:  # noqa: BLE001
+            log.warning("זיהוי הסטרימר לא זמין (%s)", e)
+            ref = None
 
     with tempfile.TemporaryDirectory() as td:
         frames = _frames(video, start, end, 12, Path(td))
@@ -369,30 +406,29 @@ def make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, 
         bg_frame = Image.open(ranked_frames[0]).convert("RGB")
         bg_frame.load()
 
-        shots: list[Image.Image] = []
-        if cam:
-            shots = faces.streamer_shots(video, start, end, cam)[:6]
-            if not shots and work:  # בקליף הזה לא רואים אותו – לוקחים מכל ההקלטה
+        shots: list[tuple] = []  # (תמונה, מרכז הפנים או None)
+        if ref is not None:
+            shots = faces.shots_of(video, start, end, ref)[:6]
+            if not shots:  # בקליף הזה לא רואים אותו – לוקחים מכל ההקלטה
                 from .media import duration
-                shots = faces.streamer_shots(video, 0, duration(video), cam, n=30)[:6]
-        elif want_cut:
-            # אין מצלמה קבועה (למשל IRL / מצלמה על כל המסך): רק פריימים שיש בהם פרצוף גדול
-            for p in ranked_frames:
-                im = Image.open(p).convert("RGB")
-                big = [f for f in faces.detect(im) if f[2] * f[3] >= im.width * im.height * 0.012]
-                if big:
-                    shots.append(im)
+                shots = faces.shots_of(video, 0, duration(video), ref, n=30)[:6]
+            if not shots:
+                log.info("לא מצאתי תמונה טובה של הסטרימר – טאמבנייל בלי פרצוף")
+        elif want_cut and work:
+            cam = faces.find_cam(video, work)
+            if cam:
+                shots = [(c, None) for c in faces.streamer_shots(video, start, end, cam)[:6]]
 
         if shots:
-            ai = _ai_pick(shots, title or text, text, cfg, kind="תמונות מהמצלמה של הסטרימר") \
-                if use_ai else None
-            shot = shots[ai["best_frame"]] if ai else shots[0]
+            ai = _ai_pick([s[0] for s in shots], title or text, text, cfg,
+                          kind="תמונות של הסטרימר") if use_ai else None
+            shot, focus = shots[ai["best_frame"]] if ai else shots[0]
         else:
             ai = _ai_pick(ranked_frames, title or text, text, cfg) if use_ai else None
             if ai:
                 bg_frame = Image.open(ranked_frames[ai["best_frame"]]).convert("RGB")
                 bg_frame.load()
-            shot = None
+            shot, focus = None, None
 
     final_text = ai["text"] if ai else text
     if ai:
@@ -400,7 +436,14 @@ def make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, 
     else:
         palette = (tcfg.get("accent_color", "#53FC18"),) + PALETTES["green"][1:]
 
-    person = _cutout(_enhance_small(shot)) if shot is not None else None
+    person = None
+    if shot is not None:
+        big = _enhance_small(shot)
+        if focus is not None:
+            k = big.height / shot.height
+            person = _cutout_at(big, (focus[0] * k, focus[1] * k))
+        else:
+            person = _cutout(big)
     if person is not None:
         img = _style_ai(bg_frame, person, final_text, cfg, palette, badge)
         style = "ai"

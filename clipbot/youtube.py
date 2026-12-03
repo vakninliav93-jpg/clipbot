@@ -82,3 +82,11 @@ def upload(service, video: Path, title: str, description: str, tags: list[str],
         except HttpError as e:
             log.warning("העלאת טאמבנייל נכשלה (צריך ערוץ מאומת בטלפון): %s", e)
     return vid
+
+
+def set_thumbnail(cfg: dict, video_id: str, thumbnail: Path) -> None:
+    """מחליף את הטאמבנייל של סרטון שכבר עלה ליוטיוב."""
+    from googleapiclient.http import MediaFileUpload
+    service = get_service(cfg)
+    service.thumbnails().set(videoId=video_id, media_body=MediaFileUpload(str(thumbnail))).execute()
+    log.info("🖼️ הטאמבנייל ביוטיוב עודכן (https://youtu.be/%s)", video_id)

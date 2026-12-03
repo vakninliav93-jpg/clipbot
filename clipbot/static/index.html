@@ -207,7 +207,7 @@
         <select id="b_theme"><option value="blue">כחול-צהוב</option><option value="purple">סגול-ורוד</option><option value="red">אדום-שחור</option></select>
         <div class="row" style="margin-top:12px"><button class="btn primary" onclick="makeBranding()">🎨 צור תמונות</button></div>
         <div id="b_out" style="margin-top:12px"></div>
-        <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">לא אהבת פרצוף של מישהו? העלה תמונה שלו</summary>
+        <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">רוצה לשפר את הזיהוי? העלה תמונה ברורה של הפנים של כל סטרימר</summary>
           <select id="b_slug" style="margin-top:8px"></select>
           <input type="file" id="b_file" accept="image/*" style="margin-top:8px">
           <button class="btn small" style="margin-top:8px" onclick="uploadFace()">העלה תמונה</button>
@@ -450,7 +450,7 @@ function clipEditor(c) {
 async function newThumb(id) {
   toast("יוצר טאמבנייל חדש... (עד דקה)");
   await api(`/api/clips/${id}`, {ai_thumbnail: true});
-  toast("טאמבנייל חדש מוכן ✓"); await loadClips();
+  toast("טאמבנייל חדש מוכן ✓ (אם הסרטון כבר ביוטיוב – עודכן גם שם)"); await loadClips();
 }
 function playClip(id) { editing.add(id); renderClips(); }
 function editClip(id) { editing.add(id); renderClips(); }

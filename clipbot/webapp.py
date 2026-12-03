@@ -254,7 +254,13 @@ def edit_clip(folder, i):
         c.update(thumbnail.make_thumbnail(Path(c["source"]), c["start_sec"], c["end_sec"],
                                           c["thumbnail_text"], Path(c["thumbnail"]), cfg,
                                           badge=c.get("streamer"), title=c.get("title", ""),
-                                          use_ai=bool(body.get("ai_thumbnail")), work=work))
+                                          use_ai=bool(body.get("ai_thumbnail")), work=work,
+                                          slug=c.get("slug")))
+        if c.get("youtube_id"):  # הסרטון כבר ביוטיוב – מעדכנים שם את התמונה
+            try:
+                youtube.set_thumbnail(cfg, c["youtube_id"], Path(c["thumbnail"]))
+            except Exception as e:  # noqa: BLE001
+                log.warning("עדכון הטאמבנייל ביוטיוב נכשל: %s", e)
     m.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return jsonify(ok=True, thumb_url=media_url(c.get("thumbnail")))
 
