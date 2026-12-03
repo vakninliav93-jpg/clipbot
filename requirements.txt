@@ -1,0 +1,16 @@
+streamlink>=7.0
+curl_cffi>=0.7
+websocket-client>=1.8
+faster-whisper>=1.1
+anthropic>=0.70
+google-api-python-client>=2.150
+google-auth-oauthlib>=1.2
+Pillow>=10.0
+python-bidi>=0.6
+opencv-python-headless>=4.10,<5
+pyyaml>=6.0
+flask>=3.0
+# ספריות CUDA לכרטיסי NVIDIA ב-Windows (תמלול מהיר על כרטיס המסך)
+nvidia-cublas-cu12; sys_platform == "win32"
+nvidia-cudnn-cu12>=9,<10; sys_platform == "win32"
+rembg[cpu]>=2.0.50

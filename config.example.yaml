@@ -1,0 +1,66 @@
+# העתק לקובץ config.yaml ושנה לפי הצורך
+
+# הסטרימרים לעקוב אחריהם (השם כמו בכתובת: kick.com/<slug>)
+streamers:
+  - slug: oded            # <-- להחליף בשם הערוץ האמיתי ב-Kick
+    display_name: "עודד"
+  - slug: ronen
+    display_name: "רונן"
+
+paths:
+  recordings: data/recordings   # קבצי הלייב המלאים
+  work: data/work               # תמלולים, ניתוחים
+  output: data/output           # קליפים וטאמבניילים מוכנים
+
+watch:
+  poll_seconds: 60              # כל כמה זמן לבדוק אם מישהו עלה ללייב
+  stream_quality: "720p60,720p,best"   # 1080p60,best לאיכות מלאה (תופס פי 2 מקום)
+  delete_recording_after_days: 1
+  chunk_minutes: 120             # סאבתון: מקליט בחלקים ומעבד כל חלק כשהוא נגמר
+
+kick:
+  # מפתח Pusher של הצ'אט של Kick (ציבורי). אם Kick משנים אותו – לעדכן כאן.
+  pusher_key: "32cbd69e4b950bf97679"
+  pusher_cluster: "us2"
+
+transcription:
+  # מודל Whisper מאומן לעברית של ivrit.ai. על מחשב בלי כרטיס מסך: small / medium
+  model: "ivrit-ai/whisper-large-v3-turbo-ct2"
+  device: "auto"                # auto / cuda / cpu
+  compute_type: "auto"
+  language: "he"
+
+highlights:
+  use_claude: true              # false = בחירה לפי צ'אט+ווליום בלבד (בלי AI)
+  claude_model: "claude-opus-5-5"
+  max_long_clips: 3             # כמה סרטונים רגילים מכל לייב
+  max_shorts: 5                 # כמה שורטס מכל לייב
+  long_min_sec: 240
+  long_max_sec: 1200
+  short_min_sec: 20
+  short_max_sec: 59
+
+editing:
+  burn_subtitles_on_shorts: true
+  font_file: ""                 # ריק = Rubik (מצורף לתוכנה)
+
+thumbnail:
+  use_ai: true                  # Claude בוחר פריים וטקסט + AI גוזר את הסטרימר
+  cutout: true
+  font_file: ""                 # ריק = Rubik (מצורף לתוכנה)
+  text_color: "#FFFFFF"
+  stroke_color: "#000000"
+  accent_color: "#53FC18"       # ירוק של Kick
+
+youtube:
+  enabled: true
+  client_secrets_file: "client_secret.json"
+  token_file: "youtube_token.json"
+  privacy: "private"            # private / unlisted / public  (מומלץ להתחיל ב-private ולבדוק)
+  category_id: "20"             # 20 = Gaming, 22 = People & Blogs
+  max_uploads_per_day: 6        # מכסת ה-API ברירת מחדל ≈ 6 העלאות ביום
+  credit_line: "כל הזכויות לסטרימר. הלייב המלא: https://kick.com/{slug}"
+
+updates:
+  repo: ""                      # למשל: שם-משתמש/clipbot  (GitHub ציבורי)
+  auto: true                    # לעדכן אוטומטית

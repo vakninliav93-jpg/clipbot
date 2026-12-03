@@ -1,0 +1,73 @@
+"""תמלול עברית עם faster-whisper (מודלים של ivrit.ai).
+
+עם כרטיס NVIDIA התמלול רץ על כרטיס המסך (מהיר פי 10+). אם משהו בכרטיס לא עובד,
+המערכת עוברת אוטומטית למעבד (CPU) כדי שהעיבוד לא ייכשל.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+
+from .media import extract_audio
+
+log = logging.getLogger("clipbot.transcribe")
+
+
+def _add_nvidia_dll_dirs() -> None:
+    """ב-Windows: ספריות CUDA שהותקנו דרך pip (nvidia-cublas / nvidia-cudnn) לא נמצאות ב-PATH."""
+    if sys.platform != "win32":
+        return
+    try:
+        import nvidia  # type: ignore
+    except ImportError:
+        return
+    for base in getattr(nvidia, "__path__", []):
+        for sub in Path(base).glob("*/bin"):
+            try:
+                os.add_dll_directory(str(sub))
+                os.environ["PATH"] = str(sub) + os.pathsep + os.environ.get("PATH", "")
+            except OSError:
+                pass
+
+
+def _run(model_name: str, device: str, compute_type: str, audio: Path, language: str) -> list[dict]:
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(model_name, device=device, compute_type=compute_type)
+    segments, _ = model.transcribe(str(audio), language=language, word_timestamps=True, vad_filter=True)
+    result = []
+    for s in segments:  # התמלול קורה בפועל בזמן הלולאה הזאת
+        result.append({
+            "start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip(),
+            "words": [{"start": round(w.start, 2), "end": round(w.end, 2), "word": w.word}
+                      for w in (s.words or [])],
+        })
+    return result
+
+
+def transcribe(video: Path, work_dir: Path, cfg: dict) -> list[dict]:
+    """מחזיר רשימת קטעים: {start, end, text, words:[{start,end,word}]}. נשמר במטמון."""
+    cache = work_dir / "transcript.json"
+    if cache.exists():
+        return json.loads(cache.read_text(encoding="utf-8"))
+
+    _add_nvidia_dll_dirs()
+    tcfg = cfg["transcription"]
+    lang = tcfg.get("language", "he")
+    audio = extract_audio(video, work_dir / "audio.wav")
+    device = tcfg.get("device", "auto")
+    log.info("🎙️ מתמלל עם %s (בפעם הראשונה המודל יורד – זה יכול לקחת זמן)...", tcfg["model"])
+    try:
+        result = _run(tcfg["model"], device, tcfg.get("compute_type", "auto"), audio, lang)
+    except Exception as e:  # noqa: BLE001
+        if device == "cpu":
+            raise
+        log.warning("התמלול על כרטיס המסך נכשל (%s) – עובר למעבד (יותר איטי)", e)
+        result = _run(tcfg["model"], "cpu", "int8", audio, lang)
+    cache.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    audio.unlink(missing_ok=True)
+    log.info("✅ תמלול הסתיים: %d קטעים", len(result))
+    return result

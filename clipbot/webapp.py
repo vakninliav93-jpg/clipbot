@@ -1,0 +1,443 @@
+"""האפליקציה: שרת מקומי + ממשק בדפדפן.  הפעלה: python -m clipbot.webapp"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import threading
+import time
+import urllib.parse
+import webbrowser
+from pathlib import Path
+
+import yaml
+from flask import Flask, abort, jsonify, request, send_file
+
+ROOT = Path(__file__).resolve().parent.parent
+os.chdir(ROOT)
+
+from . import thumbnail, updater, youtube  # noqa: E402
+from .config import load_config, setup_logging  # noqa: E402
+from .pipeline import upload_one  # noqa: E402
+from .service import ClipService, LogBuffer  # noqa: E402
+
+CONFIG_PATH = ROOT / "config.yaml"
+if not CONFIG_PATH.exists():
+    shutil.copy(ROOT / "config.example.yaml", CONFIG_PATH)
+
+setup_logging()
+logbuf = LogBuffer()
+logging.getLogger().addHandler(logbuf)
+log = logging.getLogger("clipbot.app")
+
+cfg = load_config(CONFIG_PATH)
+cfg.setdefault("youtube", {}).setdefault("auto_upload", False)
+if cfg.get("anthropic_api_key"):
+    os.environ["ANTHROPIC_API_KEY"] = cfg["anthropic_api_key"]
+cfg.setdefault("updates", {}).setdefault("repo", "")
+cfg["updates"].setdefault("auto", True)
+cfg.setdefault("thumbnail", {}).setdefault("use_ai", True)
+service = ClipService(cfg)
+update_info: dict = {"current": updater.local_version(), "available": False, "configured": False}
+uploads: dict[str, str] = {}  # clip id -> "uploading" / "error: ..."
+
+app = Flask(__name__, static_folder=str(Path(__file__).parent / "static"), static_url_path="/static")
+app.json.ensure_ascii = False
+
+
+def save_config() -> None:
+    CONFIG_PATH.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
+def data_dirs() -> list[Path]:
+    return [Path(cfg["paths"][k]).resolve() for k in ("recordings", "output", "work")]
+
+
+def media_url(p: str | None) -> str | None:
+    if not p or not Path(p).exists():
+        return None
+    return f"/media?p={urllib.parse.quote(str(Path(p).resolve()))}&v={int(Path(p).stat().st_mtime)}"
+
+
+def manifests() -> list[Path]:
+    return sorted(Path(cfg["paths"]["output"]).glob("*/clips.json"), reverse=True)
+
+
+def read_manifest(folder: str) -> tuple[Path, list[dict]]:
+    m = Path(cfg["paths"]["output"]) / folder / "clips.json"
+    if not m.exists() or "/" in folder or "\\" in folder or ".." in folder:
+        abort(404)
+    return m, json.loads(m.read_text(encoding="utf-8"))
+
+
+# ---------------- דפים ----------------
+
+@app.get("/")
+def index():
+    return send_file(Path(__file__).parent / "static" / "index.html")
+
+
+@app.get("/media")
+def media():
+    p = Path(request.args.get("p", "")).resolve()
+    if not p.is_file() or not any(d in p.parents for d in data_dirs()):
+        abort(404)
+    return send_file(p, conditional=True)
+
+
+# ---------------- סטטוס ----------------
+
+@app.get("/api/state")
+def state():
+    streamers = []
+    for s in cfg["streamers"]:
+        st = service.status.get(s["slug"], {})
+        streamers.append({**s, "live": st.get("live", False), "state": st.get("state", "idle"),
+                          "title": st.get("title", ""), "since": st.get("since"),
+                          "checked": st.get("checked"),
+                          "paused": service.is_paused(s["slug"]),
+                          "paused_until": (None if service.paused.get(s["slug"]) in (None, float("inf"))
+                                           else service.paused[s["slug"]])})
+    recs = []
+    rec_dir = Path(cfg["paths"]["recordings"])
+    for d in sorted((p for p in rec_dir.iterdir() if p.is_dir()), reverse=True)[:30]:
+        size = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+        meta = d / "meta.json"
+        m = json.loads(meta.read_text(encoding="utf-8")) if meta.exists() else {}
+        recs.append({"name": d.name, "size_mb": round(size / 1e6), "title": m.get("stream_title", ""),
+                     "finished": "ended_at" in m or time.time() - max(
+                         (f.stat().st_mtime for f in d.iterdir()), default=0) > 180,
+                     "has_clips": (Path(cfg["paths"]["output"]) / d.name / "clips.json").exists(),
+                     "processing": d.name in service.processing,
+                     "queued": d.name in service.queued,
+                     "skipped": (Path(cfg["paths"]["work"]) / d.name / "skipped.json").exists()})
+    total, used, free = shutil.disk_usage(ROOT)
+    quota = youtube.DailyQuota(Path(cfg["paths"]["work"]) / "upload_quota.json",
+                               cfg["youtube"].get("max_uploads_per_day", 6))
+    return jsonify({
+        "running": service.running,
+        "streamers": streamers,
+        "recordings": recs,
+        "logs": list(logbuf.lines)[-120:],
+        "disk_free_gb": round(free / 1e9, 1),
+        "youtube": {"has_secret": Path(cfg["youtube"]["client_secrets_file"]).exists(),
+                    "connected": Path(cfg["youtube"]["token_file"]).exists(),
+                    "uploads_left_today": quota.remaining()},
+        "settings": {
+            "stream_quality": cfg["watch"].get("stream_quality", "best"),
+            "max_long_clips": cfg["highlights"]["max_long_clips"],
+            "max_shorts": cfg["highlights"]["max_shorts"],
+            "use_claude": cfg["highlights"].get("use_claude", True),
+            "has_claude_key": bool(os.environ.get("ANTHROPIC_API_KEY")),
+            "auto_upload": cfg["youtube"].get("auto_upload", False),
+            "privacy": cfg["youtube"].get("privacy", "private"),
+            "transcription_model": cfg["transcription"]["model"],
+            "delete_after_days": cfg["watch"].get("delete_recording_after_days", 1),
+            "chunk_minutes": cfg["watch"].get("chunk_minutes", 120),
+            "thumb_ai": cfg["thumbnail"].get("use_ai", True),
+            "update_repo": cfg["updates"].get("repo", ""),
+            "auto_update": cfg["updates"].get("auto", True),
+        },
+        "update": update_info,
+    })
+
+
+@app.post("/api/watch")
+def watch():
+    on = bool(request.json.get("on"))
+    service.start() if on else service.stop()
+    cfg["watch"]["enabled"] = on  # נזכר גם אחרי הפעלה מחדש / עדכון
+    save_config()
+    return jsonify(ok=True)
+
+
+@app.post("/api/check")
+def check():
+    threading.Thread(target=service.check_all, daemon=True).start()
+    return jsonify(ok=True)
+
+
+# ---------------- סטרימרים ----------------
+
+@app.post("/api/streamers")
+def add_streamer():
+    url = (request.json.get("url") or "").strip()
+    m = re.search(r"(?:kick\.com/)?([A-Za-z0-9_\-]+)/?$", url)
+    if not m:
+        return jsonify(error="קישור לא תקין. דוגמה: https://kick.com/odedsvr"), 400
+    slug = m.group(1).lower()
+    if any(s["slug"] == slug for s in cfg["streamers"]):
+        return jsonify(error="הסטרימר כבר ברשימה"), 400
+    cfg["streamers"].append({"slug": slug, "display_name": request.json.get("name") or slug})
+    save_config()
+    log.info("➕ נוסף סטרימר: %s", slug)
+    threading.Thread(target=service.check_all, daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.delete("/api/streamers/<slug>")
+def remove_streamer(slug):
+    cfg["streamers"] = [s for s in cfg["streamers"] if s["slug"] != slug]
+    service.status.pop(slug, None)
+    save_config()
+    log.info("➖ הוסר סטרימר: %s", slug)
+    return jsonify(ok=True)
+
+
+@app.post("/api/streamers/<slug>/pause")
+def pause_streamer(slug):
+    service.pause(slug, float(request.json.get("hours", 0)))
+    return jsonify(ok=True)
+
+
+@app.post("/api/streamers/<slug>/resume")
+def resume_streamer(slug):
+    service.resume(slug)
+    return jsonify(ok=True)
+
+
+# ---------------- הקלטות ----------------
+
+@app.post("/api/recordings/<name>/process")
+def process_recording(name):
+    folder = Path(cfg["paths"]["recordings"]) / name
+    if not folder.is_dir() or ".." in name:
+        abort(404)
+    service.process_folder(folder)
+    return jsonify(ok=True)
+
+
+@app.delete("/api/recordings/<name>")
+def delete_recording(name):
+    folder = Path(cfg["paths"]["recordings"]) / name
+    if not folder.is_dir() or ".." in name:
+        abort(404)
+    shutil.rmtree(folder, ignore_errors=True)
+    return jsonify(ok=True)
+
+
+# ---------------- קליפים ----------------
+
+@app.get("/api/clips")
+def clips():
+    out = []
+    for m in manifests():
+        for i, c in enumerate(json.loads(m.read_text(encoding="utf-8"))):
+            if c.get("deleted"):
+                continue
+            cid = f"{m.parent.name}/{i}"
+            out.append({**c, "id": cid, "folder": m.parent.name, "index": i,
+                        "video_url": media_url(c.get("file")),
+                        "thumb_url": media_url(c.get("thumbnail")),
+                        "duration": round(c["end_sec"] - c["start_sec"]),
+                        "upload_status": uploads.get(cid)})
+    return jsonify(out)
+
+
+@app.post("/api/clips/<folder>/<int:i>")
+def edit_clip(folder, i):
+    m, data = read_manifest(folder)
+    c = data[i]
+    body = request.json
+    for k in ("title", "description", "thumbnail_text"):
+        if k in body:
+            c[k] = body[k].strip()
+    if "tags" in body:
+        c["tags"] = [t.strip() for t in body["tags"].split(",") if t.strip()]
+    if body.get("regenerate_thumbnail") and c.get("source") and Path(c["source"]).exists():
+        # הטקסט שהמשתמש כתב נשמר כמו שהוא; ה-AI רק גוזר את הסטרימר ומעצב
+        c.update(thumbnail.make_thumbnail(Path(c["source"]), c["start_sec"], c["end_sec"],
+                                          c["thumbnail_text"], Path(c["thumbnail"]), cfg,
+                                          badge=c.get("streamer"), title=c.get("title", ""),
+                                          use_ai=False))
+    m.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return jsonify(ok=True, thumb_url=media_url(c.get("thumbnail")))
+
+
+@app.delete("/api/clips/<folder>/<int:i>")
+def delete_clip(folder, i):
+    m, data = read_manifest(folder)
+    c = data[i]
+    for k in ("file", "thumbnail"):
+        if c.get(k):
+            Path(c[k]).unlink(missing_ok=True)
+    c["deleted"] = True
+    m.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return jsonify(ok=True)
+
+
+@app.post("/api/clips/<folder>/<int:i>/upload")
+def upload_clip(folder, i):
+    m, _ = read_manifest(folder)
+    cid = f"{folder}/{i}"
+    if uploads.get(cid) == "uploading":
+        return jsonify(ok=True)
+    if not Path(cfg["youtube"]["token_file"]).exists():
+        return jsonify(error="קודם צריך לחבר את חשבון היוטיוב (בלשונית הגדרות)"), 400
+    uploads[cid] = "uploading"
+
+    def run():
+        try:
+            upload_one(m, i, cfg)
+            uploads.pop(cid, None)
+        except Exception as e:  # noqa: BLE001
+            log.exception("העלאה נכשלה")
+            uploads[cid] = f"error: {e}"
+
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify(ok=True)
+
+
+# ---------------- הגדרות ----------------
+
+@app.post("/api/settings")
+def settings():
+    b = request.json
+    if "stream_quality" in b:
+        cfg["watch"]["stream_quality"] = b["stream_quality"]
+    if "delete_after_days" in b:
+        cfg["watch"]["delete_recording_after_days"] = max(1, int(b["delete_after_days"]))
+    if b.get("chunk_minutes"):
+        cfg["watch"]["chunk_minutes"] = max(20, min(360, int(b["chunk_minutes"])))
+    for k in ("max_long_clips", "max_shorts"):
+        if k in b:
+            cfg["highlights"][k] = int(b[k])
+    if "use_claude" in b:
+        cfg["highlights"]["use_claude"] = bool(b["use_claude"])
+    if "transcription_model" in b:
+        cfg["transcription"]["model"] = b["transcription_model"]
+    if "auto_upload" in b:
+        cfg["youtube"]["auto_upload"] = bool(b["auto_upload"])
+    if "privacy" in b:
+        cfg["youtube"]["privacy"] = b["privacy"]
+    if "thumb_ai" in b:
+        cfg["thumbnail"]["use_ai"] = bool(b["thumb_ai"])
+    if "auto_update" in b:
+        cfg["updates"]["auto"] = bool(b["auto_update"])
+    if "update_repo" in b:
+        m = re.search(r"([\w.-]+/[\w.-]+?)(?:\.git)?/?$",
+                      b["update_repo"].strip().replace("https://github.com/", ""))
+        cfg["updates"]["repo"] = m.group(1) if m else ""
+        threading.Thread(target=refresh_update_info, daemon=True).start()
+    if b.get("claude_key"):
+        cfg["anthropic_api_key"] = b["claude_key"].strip()
+        os.environ["ANTHROPIC_API_KEY"] = cfg["anthropic_api_key"]
+    save_config()
+    log.info("⚙️ ההגדרות נשמרו")
+    return jsonify(ok=True)
+
+
+# ---------- עדכונים ----------
+
+def refresh_update_info() -> dict:
+    update_info.clear()
+    update_info.update(updater.check(cfg))
+    if update_info.get("available"):
+        log.info("🆕 יש גרסה חדשה: %s (אצלך %s)", update_info["latest"], update_info["current"])
+    return update_info
+
+
+def do_update_and_restart() -> None:
+    update_info["installing"] = True
+    try:
+        updater.apply(cfg)
+    except Exception as e:  # noqa: BLE001
+        update_info["installing"] = False
+        update_info["error"] = str(e)
+        log.error("העדכון נכשל: %s", e)
+        return
+    service.running = False
+    service.stop_recordings()
+    time.sleep(1)
+    os._exit(updater.RESTART_CODE)  # ClipBot.bat מפעיל מחדש אוטומטית
+
+
+def auto_update_loop() -> None:
+    time.sleep(20)
+    while True:
+        try:
+            refresh_update_info()
+            if update_info.get("available") and cfg["updates"].get("auto", True):
+                # מחכים שלא יהיה עיבוד באמצע (הקלטה נעצרת לכמה שניות וממשיכה אחרי ההפעלה מחדש)
+                while service.busy_processing():
+                    time.sleep(60)
+                log.info("🔄 מתקין עדכון אוטומטי...")
+                do_update_and_restart()
+        except Exception:  # noqa: BLE001
+            log.exception("בדיקת עדכונים נכשלה")
+        time.sleep(3 * 3600)
+
+
+@app.post("/api/update/check")
+def update_check():
+    return jsonify(refresh_update_info())
+
+
+@app.post("/api/update/apply")
+def update_apply():
+    if not refresh_update_info().get("available"):
+        return jsonify(ok=False, error="אין עדכון חדש")
+    threading.Thread(target=do_update_and_restart, daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.post("/api/youtube/secret")
+def youtube_secret():
+    f = request.files.get("file")
+    if not f:
+        return jsonify(error="לא נבחר קובץ"), 400
+    raw = f.read()
+    try:
+        j = json.loads(raw)
+        assert "installed" in j or "web" in j
+    except Exception:  # noqa: BLE001
+        return jsonify(error="זה לא קובץ client_secret תקין של גוגל"), 400
+    Path(cfg["youtube"]["client_secrets_file"]).write_bytes(raw)
+    log.info("🔑 קובץ החיבור של גוגל נשמר")
+    return jsonify(ok=True)
+
+
+@app.post("/api/youtube/connect")
+def youtube_connect():
+    if not Path(cfg["youtube"]["client_secrets_file"]).exists():
+        return jsonify(error="קודם צריך להעלות את קובץ client_secret.json"), 400
+
+    def run():
+        try:
+            yt = youtube.get_service(cfg)
+            ch = yt.channels().list(part="snippet", mine=True).execute()
+            name = ch["items"][0]["snippet"]["title"] if ch.get("items") else "?"
+            log.info("✅ מחובר לערוץ היוטיוב: %s", name)
+        except Exception:  # noqa: BLE001
+            log.exception("החיבור ליוטיוב נכשל")
+
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.post("/api/youtube/disconnect")
+def youtube_disconnect():
+    Path(cfg["youtube"]["token_file"]).unlink(missing_ok=True)
+    return jsonify(ok=True)
+
+
+def main() -> None:
+    port = int(os.environ.get("CLIPBOT_PORT", "8765"))
+    url = f"http://127.0.0.1:{port}"
+    log.info("🚀 ClipBot פועל: %s", url)
+    service.resume_unfinished()
+    if cfg["watch"].get("enabled", True):
+        service.start()  # המעקב נדלק לבד (אפשר לכבות מהמתג – וזה ייזכר)
+    else:
+        threading.Thread(target=service.check_all, daemon=True).start()
+    threading.Thread(target=auto_update_loop, daemon=True).start()
+    if os.environ.get("CLIPBOT_NO_BROWSER") != "1":
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    app.run(host="127.0.0.1", port=port, threaded=True)
+
+
+if __name__ == "__main__":
+    main()

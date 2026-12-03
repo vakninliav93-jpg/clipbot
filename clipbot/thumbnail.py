@@ -1,0 +1,358 @@
+"""יצירת טאמבנייל עם AI.
+
+1. מחלצים 12 פריימים מהקליפ ומדרגים אותם (חדות + פנים).
+2. Claude (AI) מסתכל על 6 הטובים ובוחר את הפריים עם ההבעה הכי חזקה, מציע טקסט קצר וצבע.
+3. AI להסרת רקע (rembg) גוזר את הסטרימר מהתמונה.
+4. מרכיבים טאמבנייל בסגנון יוטיוב: רקע צבעוני, הסטרימר גדול עם מסגרת לבנה, טקסט ענק.
+אם משהו מהשלבים לא זמין (אין מפתח / אין אינטרנט / לא נמצא אדם) – חוזרים לגרסה הפשוטה.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import logging
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, features
+
+log = logging.getLogger("clipbot.thumbnail")
+W, H = 1280, 720
+BUNDLED_FONT = Path(__file__).parent / "fonts" / "Rubik.ttf"
+FALLBACK_FONTS = [r"C:\Windows\Fonts\arialbd.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
+
+PALETTES = {  # צבע מודגש + שני צבעי רקע לגרדיאנט
+    "green": ("#53FC18", "#062b00", "#1f7a00"),
+    "red": ("#FF3B3B", "#2b0000", "#8a0a0a"),
+    "yellow": ("#FFD400", "#2b2100", "#8a6500"),
+    "blue": ("#3BA7FF", "#001a33", "#0a4a8a"),
+    "purple": ("#C25BFF", "#1a0033", "#5a0a8a"),
+    "orange": ("#FF8A00", "#2b1200", "#8a3d00"),
+}
+
+
+# ---------- פריימים ----------
+
+def _frames(video: Path, start: float, end: float, n: int, tmp: Path) -> list[Path]:
+    paths = []
+    for i in range(n):
+        t = start + (end - start) * (i + 0.5) / n
+        p = tmp / f"f{i:02d}.jpg"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "fatal", "-ss", f"{t:.2f}", "-i", str(video),
+                        "-frames:v", "1", "-q:v", "2", str(p)], check=False)
+        if p.exists():
+            paths.append(p)
+    return paths
+
+
+def _score(path: Path) -> float:
+    """ציון לפריים: חדות + גודל הפנים הגדולות ביותר."""
+    try:
+        import cv2
+    except ImportError:
+        return 0.0
+    img = cv2.imread(str(path))
+    if img is None:
+        return 0.0
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    sharp = cv2.Laplacian(gray, cv2.CV_64F).var()
+    try:
+        cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        faces = cascade.detectMultiScale(gray, 1.2, 5, minSize=(40, 40))
+    except AttributeError:  # OpenCV 5 הוציא את Haar מהחבילה הבסיסית
+        faces = []
+    face_area = max((w * h for (_, _, w, h) in faces), default=0) / (gray.shape[0] * gray.shape[1])
+    return min(sharp, 1500) / 1500 + face_area * 20
+
+
+# ---------- Claude בוחר פריים וטקסט ----------
+
+AI_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "best_frame": {"type": "integer"},
+        "text": {"type": "string"},
+        "color": {"type": "string", "enum": list(PALETTES)},
+    },
+    "required": ["best_frame", "text", "color"],
+    "additionalProperties": False,
+}
+
+AI_PROMPT = """אתה מעצב טאמבניילים ליוטיוב לערוץ קליפים של סטרימרים ישראלים מ-Kick.
+מצורפים {n} פריימים ממוספרים (0 עד {last}) מתוך הקליף "{title}".
+1. בחר את הפריים הכי טוב לטאמבנייל: פרצוף גדול וברור עם הבעה חזקה (צחוק, הלם, צעקה, התרגשות),
+   לא מטושטש, עיניים פתוחות. עדיף פריים שבו הסטרימר עצמו (מצלמה) רואים טוב.
+2. כתוב טקסט לטאמבנייל בעברית: 2–4 מילים, חזק ומסקרן, בלי אימוג'י, בלי לחזור על כל הכותרת.
+   הצעה ראשונית: "{text}" – אפשר לשפר.
+3. בחר צבע שמתאים לאווירה: green (כללי/Kick), red (דרמה/כעס/הלם), yellow (מצחיק),
+   blue (רגוע/מידע), purple (מסתורי/משחק), orange (התרגשות)."""
+
+
+def _ai_pick(frames: list[Path], title: str, text: str, cfg: dict) -> dict | None:
+    tcfg = cfg.get("thumbnail", {})
+    if not tcfg.get("use_ai", True) or not os.environ.get("ANTHROPIC_API_KEY"):
+        return None
+    try:
+        import anthropic
+        content = []
+        for i, p in enumerate(frames):
+            im = Image.open(p).convert("RGB")
+            im.thumbnail((768, 432))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=80)
+            content.append({"type": "text", "text": f"פריים {i}:"})
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                        "data": base64.b64encode(buf.getvalue()).decode()}})
+        content.append({"type": "text", "text": AI_PROMPT.format(n=len(frames), last=len(frames) - 1,
+                                                                 title=title, text=text)})
+        client = anthropic.Anthropic()
+        resp = client.beta.messages.create(
+            model=cfg.get("highlights", {}).get("claude_model", "claude-opus-5-5"),
+            max_tokens=4000,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": AI_SCHEMA}},
+            messages=[{"role": "user", "content": content}],
+        )
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            return None
+        data = json.loads(next(b.text for b in resp.content if b.type == "text"))
+        if not 0 <= data["best_frame"] < len(frames):
+            data["best_frame"] = 0
+        data["text"] = data["text"].strip() or text
+        log.info("🎨 AI בחר פריים %d, טקסט: %s, צבע: %s", data["best_frame"], data["text"], data["color"])
+        return data
+    except Exception as e:  # noqa: BLE001
+        log.warning("AI לטאמבנייל נכשל (%s) – ממשיך בלי", e)
+        return None
+
+
+# ---------- הסרת רקע ----------
+
+_rembg_session = None
+
+
+def _remove_bg(img: Image.Image) -> Image.Image | None:
+    global _rembg_session
+    try:
+        from rembg import new_session, remove
+        if _rembg_session is None:
+            log.info("טוען מודל AI להסרת רקע (בפעם הראשונה מוריד ~170MB)...")
+            _rembg_session = new_session("u2net_human_seg")
+        return remove(img, session=_rembg_session)
+    except Exception as e:  # noqa: BLE001
+        log.warning("הסרת רקע לא זמינה (%s)", e)
+        return None
+
+
+def _cutout(img: Image.Image) -> Image.Image | None:
+    """מחזיר את האדם בלבד (RGBA), או None אם אין rembg / לא נמצא אדם.
+    שני מעברים: קודם מוצאים איפה האדם (גם אם המצלמה קטנה בפינה), ואז גוזרים מקרוב בדיוק גבוה."""
+    first = _remove_bg(img)
+    if first is None:
+        return None
+    alpha = first.getchannel("A").point(lambda v: 255 if v > 128 else 0)
+    box = alpha.getbbox()
+    if box is None:
+        return None
+    coverage = sum(alpha.histogram()[255:]) / (alpha.width * alpha.height)
+    if coverage < 0.008:  # כמעט אין אדם בתמונה
+        return None
+    x0, y0, x1, y1 = box
+    mx, my = int((x1 - x0) * 0.15) + 10, int((y1 - y0) * 0.15) + 10
+    crop = img.crop((max(0, x0 - mx), max(0, y0 - my), min(img.width, x1 + mx), min(img.height, y1 + my)))
+    if crop.height < 500:  # מצלמה קטנה – מגדילים לפני הגזירה השנייה
+        k = 500 / crop.height
+        crop = crop.resize((int(crop.width * k), 500), Image.LANCZOS)
+    out = _remove_bg(crop) or first
+    a = out.getchannel("A").point(lambda v: 255 if v > 128 else 0)
+    if a.getbbox() is None:
+        return None
+    out.putalpha(a.filter(ImageFilter.GaussianBlur(1)))
+    return out.crop(a.getbbox())
+
+
+# ---------- טקסט ----------
+
+def _font(cfg: dict, size: int) -> ImageFont.FreeTypeFont:
+    path = cfg.get("thumbnail", {}).get("font_file")
+    if path and Path(path).exists():
+        return ImageFont.truetype(path, size)
+    if BUNDLED_FONT.exists():
+        f = ImageFont.truetype(str(BUNDLED_FONT), size)
+        try:
+            f.set_variation_by_name("Black")
+        except Exception:  # noqa: BLE001
+            pass
+        return f
+    for p in FALLBACK_FONTS:
+        if Path(p).exists():
+            return ImageFont.truetype(p, size)
+    return ImageFont.load_default(size)
+
+
+def _rtl(text: str) -> str:
+    # עם libraqm, Pillow מסדר עברית לבד. בלי – הופכים ידנית עם python-bidi.
+    if features.check("raqm"):
+        return text
+    from bidi.algorithm import get_display
+    return get_display(text)
+
+
+def _split(words: list[str], n: int) -> list[str]:
+    per = -(-len(words) // n)
+    return [" ".join(words[i:i + per]) for i in range(0, len(words), per)]
+
+
+def _fit_lines(draw: ImageDraw.ImageDraw, text: str, cfg: dict, max_w: int, max_h: int,
+               max_lines: int = 2):
+    """מוצא את הגודל הכי גדול שנכנס; מעדיף פחות שורות אלא אם יותר שורות נותנות טקסט הרבה יותר גדול."""
+    words = text.split() or [" "]
+    best = None
+    for n in range(1, min(max_lines, len(words)) + 1):
+        lines = _split(words, n)
+        for size in range(220, 40, -6):
+            font = _font(cfg, size)
+            widths = [draw.textbbox((0, 0), _rtl(ln), font=font, stroke_width=size // 10)[2] for ln in lines]
+            if max(widths) <= max_w and len(lines) * size * 1.1 <= max_h:
+                score = size * (1 - 0.2 * (n - 1))
+                if best is None or score > best[0]:
+                    best = (score, font, lines)
+                break
+    if best:
+        return best[1], best[2]
+    return _font(cfg, 40), [text]
+
+
+def _draw_text_block(img: Image.Image, text: str, cfg: dict, box: tuple[int, int, int, int],
+                     accent: str, max_lines: int = 2, align: str = "center") -> None:
+    x0, y0, x1, y1 = box
+    draw = ImageDraw.Draw(img)
+    font, lines = _fit_lines(draw, text, cfg, x1 - x0, y1 - y0, max_lines)
+    size = font.size
+    sw = max(4, size // 10)
+    line_h = int(size * 1.1)
+    y = y0 + ((y1 - y0) - len(lines) * line_h) // 2
+    tcfg = cfg.get("thumbnail", {})
+    for i, line in enumerate(lines):
+        color = accent if (i == len(lines) - 1 and len(lines) > 1) else tcfg.get("text_color", "#FFFFFF")
+        shown = _rtl(line)
+        w = draw.textbbox((0, 0), shown, font=font, stroke_width=sw)[2]
+        x = x0 + ((x1 - x0) - w) // 2 if align == "center" else x1 - w
+        # צל
+        draw.text((x + 8, y + 10), shown, font=font, fill="black", stroke_width=sw, stroke_fill="black")
+        draw.text((x, y), shown, font=font, fill=color, stroke_width=sw,
+                  stroke_fill=tcfg.get("stroke_color", "#000000"))
+        y += line_h
+
+
+def _badge(img: Image.Image, text: str, cfg: dict, accent: str, left: bool) -> None:
+    draw = ImageDraw.Draw(img)
+    bfont = _font(cfg, 46)
+    shown = _rtl(text)
+    bw = draw.textbbox((0, 0), shown, font=bfont)[2]
+    x0 = 24 if left else W - bw - 60
+    draw.rounded_rectangle([x0, 24, x0 + bw + 36, 98], radius=18, fill=accent, outline="black", width=4)
+    draw.text((x0 + 18, 30), shown, font=bfont, fill="black")
+
+
+def _cover(img: Image.Image) -> Image.Image:
+    scale = max(W / img.width, H / img.height)
+    img = img.resize((int(img.width * scale) + 1, int(img.height * scale) + 1), Image.LANCZOS)
+    left, top = (img.width - W) // 2, (img.height - H) // 2
+    return img.crop((left, top, left + W, top + H))
+
+
+def _pop(img: Image.Image) -> Image.Image:
+    img = ImageEnhance.Color(img).enhance(1.35)
+    img = ImageEnhance.Contrast(img).enhance(1.15)
+    return img.filter(ImageFilter.UnsharpMask(radius=2, percent=80))
+
+
+# ---------- שני סגנונות ----------
+
+def _style_ai(frame: Image.Image, person: Image.Image, text: str, cfg: dict, palette: tuple,
+              badge: str | None) -> Image.Image:
+    accent, dark, mid = palette
+    # רקע: הפריים מטושטש + גרדיאנט צבעוני + קרני אור
+    bg = _cover(frame).filter(ImageFilter.GaussianBlur(18))
+    bg = ImageEnhance.Brightness(bg).enhance(0.55)
+    grad = Image.new("RGB", (W, H), dark)
+    gmask = Image.linear_gradient("L").rotate(90).resize((W, H))  # כהה משמאל, בהיר מימין
+    grad = Image.composite(Image.new("RGB", (W, H), mid), grad, gmask)
+    bg = Image.blend(bg, grad, 0.6)
+    rays = Image.new("L", (W, H), 0)
+    rd = ImageDraw.Draw(rays)
+    cx, cy = int(W * 0.72), int(H * 0.45)
+    for k in range(0, 360, 20):
+        rd.pieslice([cx - 1400, cy - 1400, cx + 1400, cy + 1400], k, k + 8, fill=40)
+    bg = Image.composite(Image.new("RGB", (W, H), accent), bg, rays.filter(ImageFilter.GaussianBlur(6)))
+
+    # הסטרימר: גדול, בצד ימין, עם מסגרת לבנה וצל
+    scale = (H * 1.05) / person.height
+    if person.width * scale > W * 0.62:
+        scale = (W * 0.62) / person.width
+    p = _pop(person.convert("RGBA")).resize((int(person.width * scale), int(person.height * scale)),
+                                           Image.LANCZOS)
+    alpha = p.getchannel("A")
+    pad = 30
+    big = Image.new("L", (p.width + 2 * pad, p.height + 2 * pad), 0)
+    big.paste(alpha, (pad, pad))
+    outline = big.filter(ImageFilter.MaxFilter(17)).filter(ImageFilter.GaussianBlur(1.5))
+    shadow = big.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(18))
+    px = W - p.width - 20 - pad
+    py = H - p.height + int(p.height * 0.04) - pad
+    bg.paste(Image.new("RGB", big.size, "black"), (px + 14, py + 14), shadow)
+    bg.paste(Image.new("RGB", big.size, "white"), (px, py), outline)
+    bg.paste(p, (px + pad, py + pad), p)
+
+    # טקסט בצד שמאל (לא מכסה את הפנים)
+    text_right = max(W * 0.5, px + pad - 10)
+    _draw_text_block(bg, text, cfg, (30, 120, int(min(text_right, W * 0.62)), H - 40), accent, max_lines=3)
+    if badge:
+        _badge(bg, badge, cfg, accent, left=True)
+    return bg
+
+
+def _style_classic(frame: Image.Image, text: str, cfg: dict, accent: str, badge: str | None) -> Image.Image:
+    img = _pop(_cover(frame))
+    shade = Image.linear_gradient("L").resize((W, H)).point(lambda v: max(0, (v - 128) * 400 // 255))
+    img = Image.composite(Image.new("RGB", img.size, "black"), img, shade)
+    _draw_text_block(img, text, cfg, (50, 380, W - 50, H - 30), accent, max_lines=2)
+    if badge:
+        _badge(img, badge, cfg, accent, left=False)
+    return img
+
+
+def make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, cfg: dict,
+                   badge: str | None = None, title: str = "", use_ai: bool = True) -> dict:
+    """יוצר טאמבנייל. מחזיר את מה שה-AI בחר (טקסט/צבע/סגנון) כדי לשמור בקליפ."""
+    tcfg = cfg.get("thumbnail", {})
+    with tempfile.TemporaryDirectory() as td:
+        frames = _frames(video, start, end, 12, Path(td))
+        if not frames:
+            raise RuntimeError("לא הצלחתי לחלץ פריימים מהווידאו")
+        ranked = sorted(frames, key=_score, reverse=True)[:6]
+        ai = _ai_pick(ranked, title or text, text, cfg) if use_ai else None
+        best = ranked[ai["best_frame"]] if ai else ranked[0]
+        frame = Image.open(best).convert("RGB")
+        frame.load()
+
+    final_text = ai["text"] if ai else text
+    if ai:
+        palette = PALETTES[ai["color"]]
+    else:
+        palette = (tcfg.get("accent_color", "#53FC18"),) + PALETTES["green"][1:]
+
+    person = _cutout(frame) if tcfg.get("cutout", True) else None
+    if person is not None:
+        img = _style_ai(frame, person, final_text, cfg, palette, badge)
+        style = "ai"
+    else:
+        img = _style_classic(frame, final_text, cfg, palette[0], badge)
+        style = "classic"
+    img.save(out, "JPEG", quality=92)
+    return {"thumbnail_text": final_text, "thumb_style": style, "thumb_ai": bool(ai)}

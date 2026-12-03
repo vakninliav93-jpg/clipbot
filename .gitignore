@@ -1,0 +1,8 @@
+config.yaml
+client_secret*.json
+youtube_token.json
+data/
+__pycache__/
+*.zip
+example_*
+screen_*
