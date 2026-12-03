@@ -35,3 +35,26 @@ def extract_audio(video: Path, out: Path) -> Path:
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vn", "-ac", "1",
                     "-ar", "16000", "-c:a", "pcm_s16le", str(out)], check=True)
     return out
+
+
+PREROLL = 10.0  # שניות
+
+
+def seek_input(video: Path, start: float, length: float) -> tuple[list[str], str, str]:
+    """חיתוך מדויק בלי "תקיעה" בהתחלה.
+
+    בהקלטה של לייב (.ts) יש תמונה מלאה רק כל כמה שניות. אם קופצים ישר לנקודה,
+    התמונה נתקעת עד התמונה המלאה הבאה (והקול ממשיך). לכן קופצים 10 שניות לפני,
+    ומדלגים בדיוק עד ההתחלה בתוך הפילטר.
+    מחזיר: (ארגומנטים לקלט, פילטר וידאו לתחילת השרשרת, פילטר אודיו לתחילת השרשרת).
+    """
+    pre = min(max(start, 0.0), PREROLL)
+    args = ["-ss", f"{start - pre:.3f}", "-t", f"{pre + length:.3f}", "-i", str(video)]
+    return (args, f"trim=start={pre:.3f}:duration={length:.3f},setpts=PTS-STARTPTS",
+            f"atrim=start={pre:.3f}:duration={length:.3f},asetpts=PTS-STARTPTS")
+
+
+def has_audio(video: Path) -> bool:
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+                        "stream=index", "-of", "csv=p=0", str(video)], capture_output=True, text=True)
+    return bool(r.stdout.strip())

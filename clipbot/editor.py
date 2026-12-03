@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .media import has_audio, seek_input
+
 log = logging.getLogger("clipbot.editor")
 
 
@@ -107,11 +109,15 @@ def write_srt(segments: list[dict], start: float, end: float, out: Path, cfg: di
 
 
 def cut_long(video: Path, start: float, end: float, out: Path) -> Path:
+    inp, vtrim, atrim = seek_input(video, start, end - start)
+    fc = (f"[0:v]{vtrim},scale=1920:1080:force_original_aspect_ratio=decrease,"
+          "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30[v]")
+    amap = ["-map", "0:a?"]
+    if has_audio(video):
+        fc += f";[0:a]{atrim}[a]"
+        amap = ["-map", "[a]"]
     subprocess.run([
-        "ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(video),
-        "-t", f"{end - start:.2f}",
-        "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,"
-               "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30",
+        "ffmpeg", "-y", "-loglevel", "error", *inp, "-filter_complex", fc, "-map", "[v]", *amap,
         "-c:v", "libx264", "-preset", "medium", "-crf", "20",
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out),
     ], check=True)
@@ -122,7 +128,7 @@ def cut_short(video: Path, start: float, end: float, out: Path, segments: list[d
               cfg: dict) -> Path:
     """9:16: הווידאו המקורי במרכז, מעליו ומתחתיו גרסה מטושטשת שלו, וכתוביות גדולות."""
     vf = (
-        "[0:v]split=2[bg][fg];"
+        "[0:v]{vtrim},split=2[bg][fg];"
         "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:2[bgb];"
         "[fg]scale=1080:-2[fgs];"
         "[bgb][fgs]overlay=(W-w)/2:(H-h)/2,fps=30"
@@ -144,9 +150,14 @@ def cut_short(video: Path, start: float, end: float, out: Path, segments: list[d
                  "Alignment=2,MarginV=60")
         vf += f"[v0];[v0]subtitles='{srt.name}'{fonts_dir}:force_style='{style}'"
     vf += "[v]"
+    inp, vtrim, atrim = seek_input(video.resolve(), start, end - start)
+    vf = vf.replace("{vtrim}", vtrim)
+    amap = ["-map", "0:a?"]
+    if has_audio(video):
+        vf += f";[0:a]{atrim}[a]"
+        amap = ["-map", "[a]"]
     subprocess.run([
-        "ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(video.resolve()),
-        "-t", f"{end - start:.2f}", "-filter_complex", vf, "-map", "[v]", "-map", "0:a?",
+        "ffmpeg", "-y", "-loglevel", "error", *inp, "-filter_complex", vf, "-map", "[v]", *amap,
         "-c:v", "libx264", "-preset", "medium", "-crf", "21",
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out.name,
     ], check=True, cwd=out.parent)

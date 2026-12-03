@@ -13,6 +13,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
+from .media import seek_input
 from .thumbnail import _fit_lines, _font, _rtl
 
 log = logging.getLogger("clipbot.intro")
@@ -303,9 +304,10 @@ def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: d
         parts: list[str] = []
         k = 0
         for m in moments:
-            ins += ["-ss", f"{m:.2f}", "-t", f"{teaser_len}", "-i", str(video)]
-            fc.append(f"[{k}:v]setpts=PTS-STARTPTS,{NORM},fade=t=in:st=0:d=0.18:color=white[v{k}]")
-            fc.append(f"[{k}:a]asetpts=PTS-STARTPTS,{ANORM},afade=t=in:d=0.06,"
+            a, vt, at = seek_input(video, m, teaser_len)
+            ins += a
+            fc.append(f"[{k}:v]{vt},{NORM},fade=t=in:st=0:d=0.18:color=white[v{k}]")
+            fc.append(f"[{k}:a]{at},{ANORM},afade=t=in:d=0.06,"
                       f"afade=t=out:st={teaser_len - 0.12}:d=0.12[a{k}]")
             parts.append(f"[v{k}][a{k}]")
             k += 1
@@ -316,10 +318,11 @@ def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: d
             parts.append(f"[v{k}][a{k}]")
             k += 1
         main = k
-        ins += ["-ss", f"{start:.2f}", "-t", f"{end - start:.2f}", "-i", str(video)]
+        a, vt, at = seek_input(video, start, end - start)
+        ins += a
         k += 1
-        fc.append(f"[{main}:v]setpts=PTS-STARTPTS,{NORM}[mv0]")
-        fc.append(f"[{main}:a]asetpts=PTS-STARTPTS,{ANORM}[am]")
+        fc.append(f"[{main}:v]{vt},{NORM}[mv0]")
+        fc.append(f"[{main}:a]{at},{ANORM}[am]")
         vlabel = "mv0"
         if st["like_sub"] and end - start > 30:
             S = 2.5 if intro_mp4 or moments else 6.0
