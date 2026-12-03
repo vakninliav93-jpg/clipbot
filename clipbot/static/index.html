@@ -444,7 +444,13 @@ function clipEditor(c) {
     <label>טקסט על הטאמבנייל</label><input id="e_thumb_${c.folder}_${c.index}" value="${esc(c.thumbnail_text)}">
     <img src="${c.thumb_url || ""}" style="margin-top:10px">
     <div class="actions"><button class="btn small primary" onclick="saveClip('${esc(c.id)}')">💾 שמור</button>
+      <button class="btn small" onclick="newThumb('${esc(c.id)}')">🎨 טאמבנייל חדש עם AI</button>
       <button class="btn small" onclick="editing.delete('${esc(c.id)}');renderClips()">ביטול</button></div></div>`;
+}
+async function newThumb(id) {
+  toast("יוצר טאמבנייל חדש... (עד דקה)");
+  await api(`/api/clips/${id}`, {ai_thumbnail: true});
+  toast("טאמבנייל חדש מוכן ✓"); await loadClips();
 }
 function playClip(id) { editing.add(id); renderClips(); }
 function editClip(id) { editing.add(id); renderClips(); }

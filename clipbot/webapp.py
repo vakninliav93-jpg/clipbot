@@ -246,12 +246,15 @@ def edit_clip(folder, i):
             c[k] = body[k].strip()
     if "tags" in body:
         c["tags"] = [t.strip() for t in body["tags"].split(",") if t.strip()]
-    if body.get("regenerate_thumbnail") and c.get("source") and Path(c["source"]).exists():
-        # הטקסט שהמשתמש כתב נשמר כמו שהוא; ה-AI רק גוזר את הסטרימר ומעצב
+    if (body.get("regenerate_thumbnail") or body.get("ai_thumbnail")) and c.get("source") \
+            and Path(c["source"]).exists():
+        # עם טקסט שהמשתמש כתב – נשמר כמו שהוא. "AI חדש" – ה-AI בוחר שוב תמונה וטקסט.
+        work = Path(cfg["paths"]["work"]) / Path(c["source"]).parent.name
+        c.setdefault("thumbnail", str(Path(c["file"]).with_suffix(".jpg")))
         c.update(thumbnail.make_thumbnail(Path(c["source"]), c["start_sec"], c["end_sec"],
                                           c["thumbnail_text"], Path(c["thumbnail"]), cfg,
                                           badge=c.get("streamer"), title=c.get("title", ""),
-                                          use_ai=False))
+                                          use_ai=bool(body.get("ai_thumbnail")), work=work))
     m.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return jsonify(ok=True, thumb_url=media_url(c.get("thumbnail")))
 

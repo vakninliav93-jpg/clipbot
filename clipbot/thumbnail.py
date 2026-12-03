@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, features
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, features
 
 log = logging.getLogger("clipbot.thumbnail")
 W, H = 1280, 720
@@ -82,16 +82,17 @@ AI_SCHEMA = {
 }
 
 AI_PROMPT = """אתה מעצב טאמבניילים ליוטיוב לערוץ קליפים של סטרימרים ישראלים מ-Kick.
-מצורפים {n} פריימים ממוספרים (0 עד {last}) מתוך הקליף "{title}".
-1. בחר את הפריים הכי טוב לטאמבנייל: פרצוף גדול וברור עם הבעה חזקה (צחוק, הלם, צעקה, התרגשות),
-   לא מטושטש, עיניים פתוחות. עדיף פריים שבו הסטרימר עצמו (מצלמה) רואים טוב.
+מצורפות {n} תמונות ממוספרות (0 עד {last}) מתוך הקליף "{title}" – {kind}.
+1. בחר את התמונה הכי טובה לטאמבנייל: הפרצוף של הסטרימר גדול, חד וברור, עם הבעה חזקה
+   (צחוק, הלם, צעקה, התרגשות), עיניים פתוחות, מסתכל בערך למצלמה. לא תמונה מטושטשת או מתנועעת.
 2. כתוב טקסט לטאמבנייל בעברית: 2–4 מילים, חזק ומסקרן, בלי אימוג'י, בלי לחזור על כל הכותרת.
    הצעה ראשונית: "{text}" – אפשר לשפר.
 3. בחר צבע שמתאים לאווירה: green (כללי/Kick), red (דרמה/כעס/הלם), yellow (מצחיק),
    blue (רגוע/מידע), purple (מסתורי/משחק), orange (התרגשות)."""
 
 
-def _ai_pick(frames: list[Path], title: str, text: str, cfg: dict) -> dict | None:
+def _ai_pick(frames: list, title: str, text: str, cfg: dict,
+             kind: str = "פריימים מהמסך") -> dict | None:
     tcfg = cfg.get("thumbnail", {})
     if not tcfg.get("use_ai", True) or not os.environ.get("ANTHROPIC_API_KEY"):
         return None
@@ -99,15 +100,15 @@ def _ai_pick(frames: list[Path], title: str, text: str, cfg: dict) -> dict | Non
         import anthropic
         content = []
         for i, p in enumerate(frames):
-            im = Image.open(p).convert("RGB")
-            im.thumbnail((768, 432))
+            im = (p if isinstance(p, Image.Image) else Image.open(p)).convert("RGB")
+            im.thumbnail((768, 768))
             buf = io.BytesIO()
             im.save(buf, "JPEG", quality=80)
             content.append({"type": "text", "text": f"פריים {i}:"})
             content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                         "data": base64.b64encode(buf.getvalue()).decode()}})
         content.append({"type": "text", "text": AI_PROMPT.format(n=len(frames), last=len(frames) - 1,
-                                                                 title=title, text=text)})
+                                                                 title=title, text=text, kind=kind)})
         client = anthropic.Anthropic()
         resp = client.beta.messages.create(
             model=cfg.get("highlights", {}).get("claude_model", "claude-opus-5-5"),
@@ -171,6 +172,16 @@ def _cutout(img: Image.Image) -> Image.Image | None:
     a = out.getchannel("A").point(lambda v: 255 if v > 128 else 0)
     if a.getbbox() is None:
         return None
+    try:  # משאירים רק את הגוש הכי גדול (בלי חתיכות קטנות שנשארו מסביב)
+        import cv2
+        import numpy as np
+        arr = np.array(a)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats((arr > 0).astype("uint8"))
+        if n > 2:
+            keep = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+            a = Image.fromarray(np.where(labels == keep, 255, 0).astype("uint8"))
+    except Exception:  # noqa: BLE001
+        pass
     out.putalpha(a.filter(ImageFilter.GaussianBlur(1)))
     return out.crop(a.getbbox())
 
@@ -292,7 +303,7 @@ def _style_ai(frame: Image.Image, person: Image.Image, text: str, cfg: dict, pal
     bg = Image.composite(Image.new("RGB", (W, H), accent), bg, rays.filter(ImageFilter.GaussianBlur(6)))
 
     # הסטרימר: גדול, בצד ימין, עם מסגרת לבנה וצל
-    scale = (H * 1.05) / person.height
+    scale = (H * 0.96) / person.height
     if person.width * scale > W * 0.62:
         scale = (W * 0.62) / person.width
     p = _pop(person.convert("RGBA")).resize((int(person.width * scale), int(person.height * scale)),
@@ -304,7 +315,7 @@ def _style_ai(frame: Image.Image, person: Image.Image, text: str, cfg: dict, pal
     outline = big.filter(ImageFilter.MaxFilter(17)).filter(ImageFilter.GaussianBlur(1.5))
     shadow = big.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(18))
     px = W - p.width - 20 - pad
-    py = H - p.height + int(p.height * 0.04) - pad
+    py = H - p.height - pad + 6
     bg.paste(Image.new("RGB", big.size, "black"), (px + 14, py + 14), shadow)
     bg.paste(Image.new("RGB", big.size, "white"), (px, py), outline)
     bg.paste(p, (px + pad, py + pad), p)
@@ -327,19 +338,61 @@ def _style_classic(frame: Image.Image, text: str, cfg: dict, accent: str, badge:
     return img
 
 
+def _enhance_small(img: Image.Image, min_h: int = 720) -> Image.Image:
+    """מצלמה קטנה בפינה → מגדילים בעדינות ומחדדים, כדי שהפרצוף לא ייראה מטושטש."""
+    if img.height < min_h:
+        k = min_h / img.height
+        img = img.resize((int(img.width * k), min_h), Image.LANCZOS)
+        img = img.filter(ImageFilter.UnsharpMask(radius=2, percent=120, threshold=2))
+    return img
+
+
 def make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, cfg: dict,
-                   badge: str | None = None, title: str = "", use_ai: bool = True) -> dict:
-    """יוצר טאמבנייל. מחזיר את מה שה-AI בחר (טקסט/צבע/סגנון) כדי לשמור בקליפ."""
+                   badge: str | None = None, title: str = "", use_ai: bool = True,
+                   work: Path | None = None) -> dict:
+    """יוצר טאמבנייל. מחזיר את מה שה-AI בחר (טקסט/צבע/סגנון) כדי לשמור בקליף.
+
+    חשוב: על הטאמבנייל מופיע רק הפרצוף של הסטרימר עצמו – נלקח מאזור המצלמה שלו,
+    כך שדמויות מהמשחק או אנשים אחרים על המסך לא ייכנסו.
+    """
+    from . import faces
+
     tcfg = cfg.get("thumbnail", {})
+    want_cut = tcfg.get("cutout", True)
+    cam = faces.find_cam(video, work) if (work and want_cut) else None
+
     with tempfile.TemporaryDirectory() as td:
         frames = _frames(video, start, end, 12, Path(td))
         if not frames:
             raise RuntimeError("לא הצלחתי לחלץ פריימים מהווידאו")
-        ranked = sorted(frames, key=_score, reverse=True)[:6]
-        ai = _ai_pick(ranked, title or text, text, cfg) if use_ai else None
-        best = ranked[ai["best_frame"]] if ai else ranked[0]
-        frame = Image.open(best).convert("RGB")
-        frame.load()
+        ranked_frames = sorted(frames, key=_score, reverse=True)[:6]
+        bg_frame = Image.open(ranked_frames[0]).convert("RGB")
+        bg_frame.load()
+
+        shots: list[Image.Image] = []
+        if cam:
+            shots = faces.streamer_shots(video, start, end, cam)[:6]
+            if not shots and work:  # בקליף הזה לא רואים אותו – לוקחים מכל ההקלטה
+                from .media import duration
+                shots = faces.streamer_shots(video, 0, duration(video), cam, n=30)[:6]
+        elif want_cut:
+            # אין מצלמה קבועה (למשל IRL / מצלמה על כל המסך): רק פריימים שיש בהם פרצוף גדול
+            for p in ranked_frames:
+                im = Image.open(p).convert("RGB")
+                big = [f for f in faces.detect(im) if f[2] * f[3] >= im.width * im.height * 0.012]
+                if big:
+                    shots.append(im)
+
+        if shots:
+            ai = _ai_pick(shots, title or text, text, cfg, kind="תמונות מהמצלמה של הסטרימר") \
+                if use_ai else None
+            shot = shots[ai["best_frame"]] if ai else shots[0]
+        else:
+            ai = _ai_pick(ranked_frames, title or text, text, cfg) if use_ai else None
+            if ai:
+                bg_frame = Image.open(ranked_frames[ai["best_frame"]]).convert("RGB")
+                bg_frame.load()
+            shot = None
 
     final_text = ai["text"] if ai else text
     if ai:
@@ -347,12 +400,12 @@ def make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, 
     else:
         palette = (tcfg.get("accent_color", "#53FC18"),) + PALETTES["green"][1:]
 
-    person = _cutout(frame) if tcfg.get("cutout", True) else None
+    person = _cutout(_enhance_small(shot)) if shot is not None else None
     if person is not None:
-        img = _style_ai(frame, person, final_text, cfg, palette, badge)
+        img = _style_ai(bg_frame, person, final_text, cfg, palette, badge)
         style = "ai"
     else:
-        img = _style_classic(frame, final_text, cfg, palette[0], badge)
+        img = _style_classic(bg_frame, final_text, cfg, palette[0], badge)
         style = "classic"
     img.save(out, "JPEG", quality=92)
     return {"thumbnail_text": final_text, "thumb_style": style, "thumb_ai": bool(ai)}

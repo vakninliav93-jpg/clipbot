@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import io
 import logging
-import math
 import random
 import tempfile
 from pathlib import Path
@@ -52,6 +51,11 @@ def _from_recordings(slug: str, cfg: dict) -> list[Image.Image]:
         try:
             total = media.duration(video)
         except Exception:  # noqa: BLE001
+            continue
+        from . import faces
+        cam = faces.find_cam(video, Path(cfg["paths"]["work"]) / d.name)
+        if cam:  # רק המצלמה של הסטרימר – לא דמויות מהמשחק
+            frames += faces.streamer_shots(video, 5, max(10, total - 5), cam, n=24)[:4]
             continue
         with tempfile.TemporaryDirectory() as td:
             for p in thumbnail._frames(video, 5, max(10, total - 5), 14, Path(td)):

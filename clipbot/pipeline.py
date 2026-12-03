@@ -69,7 +69,8 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
             editor.cut_long(video, c["start_sec"], c["end_sec"], mp4)
         try:
             c.update(thumbnail.make_thumbnail(video, c["start_sec"], c["end_sec"], c["thumbnail_text"],
-                                              jpg, cfg, badge=streamer, title=c["title"]))
+                                              jpg, cfg, badge=streamer, title=c["title"],
+                                              work=work))
         except Exception as e:  # noqa: BLE001
             log.warning("טאמבנייל נכשל: %s", e)
         c["file"], c["thumbnail"], c["source"] = str(mp4), str(jpg), str(video)
