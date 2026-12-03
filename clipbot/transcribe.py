@@ -33,11 +33,21 @@ def _add_nvidia_dll_dirs() -> None:
                 pass
 
 
+def _load_wav(audio: Path):
+    """קורא את קובץ ה-wav ישירות (בלי PyAV – גרסאות חדשות שלו שוברות את faster-whisper)."""
+    import wave
+
+    import numpy as np
+    with wave.open(str(audio), "rb") as w:
+        data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    return data.astype(np.float32) / 32768.0
+
+
 def _run(model_name: str, device: str, compute_type: str, audio: Path, language: str) -> list[dict]:
     from faster_whisper import WhisperModel
 
     model = WhisperModel(model_name, device=device, compute_type=compute_type)
-    segments, _ = model.transcribe(str(audio), language=language, word_timestamps=True, vad_filter=True)
+    segments, _ = model.transcribe(_load_wav(audio), language=language, word_timestamps=True, vad_filter=True)
     result = []
     for s in segments:  # התמלול קורה בפועל בזמן הלולאה הזאת
         result.append({

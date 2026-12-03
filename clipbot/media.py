@@ -33,5 +33,5 @@ def loudness_per_second(video: Path) -> list[float]:
 
 def extract_audio(video: Path, out: Path) -> Path:
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vn", "-ac", "1",
-                    "-ar", "16000", str(out)], check=True)
+                    "-ar", "16000", "-c:a", "pcm_s16le", str(out)], check=True)
     return out
