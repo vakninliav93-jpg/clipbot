@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from .kick import ChatLogger
+from .kick import ChatLogger, get_channel_info, is_live
 
 log = logging.getLogger("clipbot.recorder")
 
@@ -75,6 +75,7 @@ def record_stream(slug: str, channel_info: dict | None, cfg: dict, procs: dict |
     chunk_sec = int(float(cfg["watch"].get("chunk_minutes", 120)) * 60)
     last = None
     n = 0
+    quick_fails = 0
     while True:
         n += 1
         log.info("🔴 מקליט את %s (חלק %d, עד %d דקות)", slug, n, chunk_sec // 60)
@@ -84,9 +85,19 @@ def record_stream(slug: str, channel_info: dict | None, cfg: dict, procs: dict |
             log.info("💾 חלק %d של %s נשמר (%.0f דקות)", n, slug, elapsed / 60)
             if on_chunk:
                 on_chunk(folder)
-        stopped = should_stop() if should_stop else False
-        reached_limit = elapsed >= chunk_sec - 60
-        if stopped or not folder or not reached_limit:
-            if not stopped:
-                log.info("⏹ הלייב של %s נגמר", slug)
+        if should_stop and should_stop():
             return last
+        if elapsed >= chunk_sec - 60:
+            # חלק מלא – ממשיכים לחלק הבא עם כותרת מעודכנת (בסאבתון הכותרת משתנה)
+            channel_info = get_channel_info(slug) or channel_info
+            quick_fails = 0
+            continue
+        # ההקלטה נעצרה לפני הזמן: אולי הלייב נגמר, ואולי רק נפל החיבור לרגע
+        live, info = is_live(slug)
+        quick_fails = quick_fails + 1 if elapsed < 60 else 0
+        if live and quick_fails < 3:
+            log.info("🔁 ההקלטה של %s נקטעה אבל הלייב ממשיך – ממשיך להקליט מיד", slug)
+            channel_info = info or channel_info
+            continue
+        log.info("⏹ הלייב של %s נגמר", slug)
+        return last

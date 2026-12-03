@@ -18,7 +18,8 @@ from flask import Flask, abort, jsonify, request, send_file
 ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 
-from . import branding, intro, media, progress, thumbnail, updater, youtube  # noqa: E402
+from . import branding, intro, progress, thumbnail, updater, youtube
+from . import media as media_mod  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
 from .pipeline import upload_one  # noqa: E402
 from .service import ClipService, LogBuffer  # noqa: E402
@@ -103,12 +104,15 @@ def state():
     recs = []
     rec_dir = Path(cfg["paths"]["recordings"])
     for d in sorted((p for p in rec_dir.iterdir() if p.is_dir()), reverse=True)[:30]:
-        size = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
-        meta = d / "meta.json"
-        m = json.loads(meta.read_text(encoding="utf-8")) if meta.exists() else {}
+        try:  # תיקייה יכולה להימחק בדיוק עכשיו (ניקוי אוטומטי) – לא מפילים את המסך בגלל זה
+            size = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+            meta = d / "meta.json"
+            m = json.loads(meta.read_text(encoding="utf-8")) if meta.exists() else {}
+            newest = max((f.stat().st_mtime for f in d.iterdir()), default=0)
+        except (OSError, ValueError):
+            continue
         recs.append({"name": d.name, "size_mb": round(size / 1e6), "title": m.get("stream_title", ""),
-                     "finished": "ended_at" in m or time.time() - max(
-                         (f.stat().st_mtime for f in d.iterdir()), default=0) > 180,
+                     "finished": "ended_at" in m or time.time() - newest > 180,
                      "has_clips": (Path(cfg["paths"]["output"]) / d.name / "clips.json").exists(),
                      "processing": d.name in service.processing,
                      "queued": d.name in service.queued,
@@ -157,7 +161,7 @@ def _video_min(name: str) -> float:
         d = Path(cfg["paths"]["recordings"]) / name
         vid = next((f for f in d.iterdir() if f.suffix in (".ts", ".mp4", ".mkv")), None) if d.exists() else None
         try:
-            _dur_cache[name] = media.duration(vid) / 60 if vid else 0.0
+            _dur_cache[name] = media_mod.duration(vid) / 60 if vid else 0.0
         except Exception:  # noqa: BLE001
             _dur_cache[name] = 0.0
     return _dur_cache[name]
@@ -279,12 +283,17 @@ def edit_clip(folder, i):
             c[k] = body[k].strip()
     if "tags" in body:
         c["tags"] = [t.strip() for t in body["tags"].split(",") if t.strip()]
-    if (body.get("regenerate_thumbnail") or body.get("ai_thumbnail")) and c.get("source") \
-            and Path(c["source"]).exists():
+    want_thumb = body.get("regenerate_thumbnail") or body.get("ai_thumbnail")
+    src, a, b = Path(c.get("source") or ""), c["start_sec"], c["end_sec"]
+    if want_thumb and not src.is_file() and Path(c.get("file") or "").is_file():
+        # ההקלטה המלאה כבר נמחקה (אחרי יום) – לוקחים תמונות מהקליף עצמו
+        src = Path(c["file"])
+        a, b = 0.0, media_mod.duration(src)
+    if want_thumb and src.is_file():
         # עם טקסט שהמשתמש כתב – נשמר כמו שהוא. "AI חדש" – ה-AI בוחר שוב תמונה וטקסט.
-        work = Path(cfg["paths"]["work"]) / Path(c["source"]).parent.name
+        work = Path(cfg["paths"]["work"]) / folder
         c.setdefault("thumbnail", str(Path(c["file"]).with_suffix(".jpg")))
-        c.update(thumbnail.make_thumbnail(Path(c["source"]), c["start_sec"], c["end_sec"],
+        c.update(thumbnail.make_thumbnail(src, a, b,
                                           c["thumbnail_text"], Path(c["thumbnail"]), cfg,
                                           badge=c.get("streamer"), title=c.get("title", ""),
                                           use_ai=bool(body.get("ai_thumbnail")), work=work,

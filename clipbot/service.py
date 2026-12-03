@@ -37,6 +37,7 @@ class ClipService:
         self._urgent: list[Path] = []        # מה שהמשתמש ביקש ידנית – קודם
         self._last_done: dict[str, float] = {}
         self._cv = threading.Condition()
+        self._stopping = False              # עצירה מכוונת (למשל לפני עדכון) – לא להמשיך להקליט
         self._lock = threading.Lock()
         # כמה הקלטות מעבדים במקביל (כרטיס מסך עם 12GB מחזיק 2 בנוחות)
         n = max(1, int(cfg.get("processing", {}).get("workers", 2)))
@@ -97,7 +98,7 @@ class ClipService:
     def _handle(self, slug: str, info: dict | None) -> None:
         try:
             recorder.record_stream(slug, info, self.cfg, self.procs, on_chunk=self.enqueue,
-                                   should_stop=lambda: self.is_paused(slug))
+                                   should_stop=lambda: self._stopping or self.is_paused(slug))
         except Exception:  # noqa: BLE001
             log.exception("שגיאה בהקלטה של %s", slug)
         finally:
@@ -188,6 +189,7 @@ class ClipService:
 
     def stop_recordings(self, wait: float = 20) -> None:
         """עוצר את כל ההקלטות (למשל לפני עדכון). מה שהוקלט נשמר ויעובד אחרי ההפעלה מחדש."""
+        self._stopping = True
         for proc in list(self.procs.values()):
             if proc and proc.poll() is None:
                 proc.terminate()
