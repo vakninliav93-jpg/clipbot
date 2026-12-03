@@ -423,7 +423,7 @@ def auto_update_loop() -> None:
                 do_update_and_restart()
         except Exception:  # noqa: BLE001
             log.exception("בדיקת עדכונים נכשלה")
-        time.sleep(3 * 3600)
+        time.sleep(8 * 3600)  # לא יותר מדי פעמים – כל עדכון עוצר את ההקלטות לכמה שניות
 
 
 @app.post("/api/update/check")

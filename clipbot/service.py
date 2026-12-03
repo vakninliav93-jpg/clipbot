@@ -4,7 +4,6 @@ from __future__ import annotations
 import collections
 import json
 import logging
-import queue
 import shutil
 import threading
 import time
@@ -34,7 +33,10 @@ class ClipService:
         self.queued: set[str] = set()       # תיקיות שמחכות לעיבוד
         self.procs: dict = {}               # slug -> תהליך ההקלטה
         self.paused: dict[str, float] = {}  # slug -> עד מתי מושהה (inf = עד שממשיכים ידנית)
-        self._q: queue.Queue[Path] = queue.Queue()
+        self._pending: list[Path] = []       # תור עיבוד הוגן (ראה _next)
+        self._urgent: list[Path] = []        # מה שהמשתמש ביקש ידנית – קודם
+        self._last_done: dict[str, float] = {}
+        self._cv = threading.Condition()
         self._lock = threading.Lock()
         threading.Thread(target=self._worker, daemon=True).start()
 
@@ -113,20 +115,44 @@ class ClipService:
         threading.Thread(target=self.check_all, daemon=True).start()
 
     # ---------- עיבוד (תור אחד, כדי לא להעמיס על כרטיס המסך) ----------
-    def enqueue(self, folder: Path) -> None:
+    def enqueue(self, folder: Path, urgent: bool = False) -> None:
         if folder.name in self.queued or folder.name in self.processing:
             return
-        self.queued.add(folder.name)
-        self._q.put(folder)
+        with self._cv:
+            self.queued.add(folder.name)
+            (self._urgent if urgent else self._pending).append(Path(folder))
+            self._cv.notify()
 
-    process_folder = enqueue
+    def process_folder(self, folder: Path) -> None:
+        self.enqueue(folder, urgent=True)
+
+    @staticmethod
+    def _slug_of(folder: Path) -> str:
+        return folder.name.rsplit("_", 2)[0]
+
+    def _next(self) -> Path:
+        """בוחר מה לעבד: תור הוגן בין הסטרימרים (כל פעם מישהו אחר),
+        ומכל סטרימר – הקטע הכי חדש (קליפים טריים שווים יותר)."""
+        with self._cv:
+            while not (self._urgent or self._pending):
+                self._cv.wait()
+            if self._urgent:
+                return self._urgent.pop(0)
+            slugs = {self._slug_of(f) for f in self._pending}
+            slug = min(slugs, key=lambda s: self._last_done.get(s, 0))
+            folder = max((f for f in self._pending if self._slug_of(f) == slug), key=lambda f: f.name)
+            self._pending.remove(folder)
+            return folder
 
     def _worker(self) -> None:
         while True:
-            folder = self._q.get()
+            folder = self._next()
+            self._last_done[self._slug_of(folder)] = time.time()
             self.queued.discard(folder.name)
             self.processing.add(folder.name)
             try:
+                if self._too_short(folder):
+                    continue
                 pipeline.process_recording(folder, self.cfg, upload=True)
             except Exception as e:  # noqa: BLE001
                 log.exception("עיבוד %s נכשל", folder.name)
@@ -138,6 +164,17 @@ class ClipService:
                     pass
             finally:
                 self.processing.discard(folder.name)
+
+    def _too_short(self, folder: Path) -> bool:
+        """קטעים של כמה שניות/דקות (למשל כשההקלטה התחילה מחדש) – לא שווה לעבד."""
+        size = sum(f.stat().st_size for f in folder.iterdir() if f.suffix in (".ts", ".mp4", ".mkv"))
+        if size >= 60_000_000:  # ~4 דקות ב-720p
+            return False
+        w = Path(self.cfg["paths"]["work"]) / folder.name
+        w.mkdir(parents=True, exist_ok=True)
+        (w / "skipped.json").write_text(json.dumps({"reason": "short"}), encoding="utf-8")
+        log.info("⏭️ %s קצר מדי – מדלג", folder.name)
+        return True
 
     def busy_processing(self) -> bool:
         return bool(self.processing or self.queued)
