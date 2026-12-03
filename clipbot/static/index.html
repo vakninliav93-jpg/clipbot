@@ -201,6 +201,20 @@
       </div>
 
       <div class="card">
+        <h2>🎨 תמונות לערוץ</h2>
+        <div class="hint">יוצר באנר ותמונת פרופיל עם הפרצופים של הסטרימרים, מתוך ההקלטות.</div>
+        <label>צבע</label>
+        <select id="b_theme"><option value="blue">כחול-צהוב</option><option value="purple">סגול-ורוד</option><option value="red">אדום-שחור</option></select>
+        <div class="row" style="margin-top:12px"><button class="btn primary" onclick="makeBranding()">🎨 צור תמונות</button></div>
+        <div id="b_out" style="margin-top:12px"></div>
+        <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">לא אהבת פרצוף של מישהו? העלה תמונה שלו</summary>
+          <select id="b_slug" style="margin-top:8px"></select>
+          <input type="file" id="b_file" accept="image/*" style="margin-top:8px">
+          <button class="btn small" style="margin-top:8px" onclick="uploadFace()">העלה תמונה</button>
+        </details>
+      </div>
+
+      <div class="card">
         <h2>עדכונים</h2>
         <div id="verInfo" style="margin-bottom:8px"></div>
         <label>מאיפה מגיעים העדכונים (קישור GitHub)</label>
@@ -312,6 +326,26 @@ function renderUpdate() {
     : `🆕 יש גרסה חדשה של ClipBot (${esc(u.latest || "")})`;
   $("updBtn").style.display = u.installing ? "none" : "";
 }
+async function makeBranding() {
+  await api("/api/branding", {theme: $("b_theme").value});
+  toast("יוצר תמונות... זה לוקח כדקה");
+  const t = setInterval(async () => {
+    const b = await api("/api/branding");
+    if (b.status === "working") { $("b_out").innerHTML = `<span class="badge proc"><span class="dot pulse"></span>יוצר...</span>`; return; }
+    clearInterval(t);
+    $("b_out").innerHTML = b.status === "error" ? `<span class="badge">${esc(b.error)}</span>` :
+      `<img src="${b.banner_url}" style="width:100%;border-radius:10px"><div class="row" style="margin-top:8px;align-items:center;gap:10px">
+       <img src="${b.profile_url}" style="width:120px;border-radius:50%"><div>
+       <a class="btn small" href="${b.banner_url}" download="banner.png">⬇️ הורד באנר</a>
+       <a class="btn small" href="${b.profile_url}" download="profile.png">⬇️ הורד תמונת פרופיל</a></div></div>`;
+  }, 2000);
+}
+async function uploadFace() {
+  const f = $("b_file").files[0]; if (!f) return toast("בחר תמונה קודם", true);
+  const fd = new FormData(); fd.append("file", f);
+  const r = await fetch("/api/branding/face/" + $("b_slug").value, {method: "POST", body: fd});
+  toast(r.ok ? "התמונה נשמרה – לחץ שוב 'צור תמונות'" : "ההעלאה נכשלה", !r.ok);
+}
 async function checkUpdate() {
   const u = await api("/api/update/check", {});
   toast(!u.configured ? "קודם צריך להדביק קישור GitHub ולשמור" : u.error ? "לא הצלחתי לבדוק עדכונים" :
@@ -342,6 +376,7 @@ function fillSettings() {
   $("claudeHint").textContent = s.has_claude_key ? "✓ יש מפתח שמור" : "אין מפתח עדיין";
   $("s_thumbai").checked = s.thumb_ai; $("s_repo").value = s.update_repo ? "https://github.com/" + s.update_repo : "";
   $("s_autoupd").checked = s.auto_update;
+  $("b_slug").innerHTML = S.streamers.map(x => `<option value="${esc(x.slug)}">${esc(x.display_name)}</option>`).join("");
 }
 
 async function saveSettings() {

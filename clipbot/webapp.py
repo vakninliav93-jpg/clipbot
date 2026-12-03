@@ -18,7 +18,7 @@ from flask import Flask, abort, jsonify, request, send_file
 ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 
-from . import thumbnail, updater, youtube  # noqa: E402
+from . import branding, thumbnail, updater, youtube  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
 from .pipeline import upload_one  # noqa: E402
 from .service import ClipService, LogBuffer  # noqa: E402
@@ -326,6 +326,53 @@ def settings():
         os.environ["ANTHROPIC_API_KEY"] = cfg["anthropic_api_key"]
     save_config()
     log.info("⚙️ ההגדרות נשמרו")
+    return jsonify(ok=True)
+
+
+# ---------- תמונות לערוץ ----------
+branding_state: dict = {"status": "idle"}
+
+
+@app.post("/api/branding")
+def make_branding():
+    theme = (request.json or {}).get("theme", "blue")
+    if branding_state.get("status") == "working":
+        return jsonify(ok=False, error="כבר יוצר תמונות, רגע...")
+
+    def run():
+        branding_state.update(status="working", error=None)
+        try:
+            r = branding.generate(cfg, theme)
+            branding_state.update(status="done", **r)
+            log.info("🎨 התמונות לערוץ מוכנות (%s)", ", ".join(r["faces"]))
+        except Exception as e:  # noqa: BLE001
+            branding_state.update(status="error", error=str(e))
+            log.error("יצירת תמונות לערוץ נכשלה: %s", e)
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.get("/api/branding")
+def get_branding():
+    b = dict(branding_state)
+    b["banner_url"] = media_url(b.get("banner"))
+    b["profile_url"] = media_url(b.get("profile"))
+    return jsonify(b)
+
+
+@app.post("/api/branding/face/<slug>")
+def upload_face(slug):
+    f = request.files.get("file")
+    if not f or not re.fullmatch(r"[\w-]+", slug):
+        return jsonify(ok=False, error="קובץ לא תקין"), 400
+    ext = (f.filename.rsplit(".", 1)[-1] or "jpg").lower()
+    if ext not in ("png", "jpg", "jpeg", "webp"):
+        return jsonify(ok=False, error="צריך תמונה (jpg/png)"), 400
+    d = Path(cfg["paths"]["output"]) / "_branding" / "faces"
+    d.mkdir(parents=True, exist_ok=True)
+    for old in d.glob(f"{slug}.*"):
+        old.unlink()
+    f.save(d / f"{slug}.{ext}")
     return jsonify(ok=True)
 
 
