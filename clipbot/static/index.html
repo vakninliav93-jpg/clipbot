@@ -255,6 +255,7 @@ function toast(msg, err) {
   const t = $("toast"); t.textContent = msg; t.className = "toast show" + (err ? " err" : "");
   clearTimeout(t._h); t._h = setTimeout(() => t.className = "toast", err ? 9000 : 3500);
 }
+function fmtViews(n){ return n >= 1e6 ? (n/1e6).toFixed(1)+"M" : n >= 1e3 ? (n/1e3).toFixed(1)+"K" : String(n); }
 function fmtDur(s){ s=Math.round(s); return s>=60 ? `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}` : `${s} שנ'`; }
 function since(t){ if(!t) return ""; const m=Math.round((Date.now()/1000-t)/60); return m<60?`${m} דק'`:`${Math.floor(m/60)} שע' ${m%60} דק'`; }
 
@@ -457,7 +458,7 @@ function renderClips() {
     || `<div class="empty">אין קליפים עדיין. הם יופיעו כאן אחרי שלייב יוקלט ויעובד.</div>`;
 }
 function clipCard(c) {
-  const st = c.youtube_id ? `<a class="badge ok" href="https://youtu.be/${esc(c.youtube_id)}" target="_blank">✓ ביוטיוב</a>`
+  const st = c.youtube_id ? `<a class="badge ok" href="https://youtu.be/${esc(c.youtube_id)}" target="_blank">✓ ביוטיוב${c.views != null ? ` · 👁️ ${fmtViews(c.views)}` : ""}</a>`
     : c.upload_status === "uploading" ? `<span class="badge proc"><span class="dot pulse"></span>מעלה...</span>`
     : c.upload_status ? `<span class="badge live" title="${esc(c.upload_status)}">ההעלאה נכשלה</span>` : "";
   return `<div class="card clip" id="clip-${esc(c.id)}">

@@ -18,7 +18,7 @@ from flask import Flask, abort, jsonify, request, send_file
 ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 
-from . import branding, intro, progress, thumbnail, updater, youtube
+from . import branding, intro, learning, progress, thumbnail, updater, youtube
 from . import media as media_mod  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
 from .pipeline import clear_resume, pending_uploads, upload_clips, upload_one  # noqa: E402
@@ -294,6 +294,7 @@ def delete_recording(name):
 @app.get("/api/clips")
 def clips():
     out = []
+    stats = learning.load()
     for m in manifests():
         for i, c in enumerate(json.loads(m.read_text(encoding="utf-8"))):
             if c.get("deleted"):
@@ -303,7 +304,8 @@ def clips():
                         "video_url": media_url(c.get("file")),
                         "thumb_url": media_url(c.get("thumbnail")),
                         "duration": c.get("video_sec") or round(c["end_sec"] - c["start_sec"]),
-                        "upload_status": uploads.get(cid), "thumb_status": thumb_jobs.get(cid)})
+                        "upload_status": uploads.get(cid), "thumb_status": thumb_jobs.get(cid),
+                        "views": stats.get(c.get("youtube_id") or "", {}).get("views")})
     return jsonify(out)
 
 
@@ -627,6 +629,12 @@ def auto_upload_loop() -> None:
                     upload_clips(m, cfg)
         except Exception as e:  # noqa: BLE001
             log.warning("העלאה אוטומטית: %s", e)
+        try:  # כל 6 שעות – לומדים מהצפיות בערוץ
+            if Path(cfg["youtube"]["token_file"]).exists() and \
+                    time.time() - max((v.get("checked", 0) for v in learning.load().values()), default=0) > 6 * 3600:
+                learning.refresh(cfg)
+        except Exception as e:  # noqa: BLE001
+            log.debug("עדכון נתוני צפיות נכשל: %s", e)
         time.sleep(3600)
 
 

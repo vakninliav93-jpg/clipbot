@@ -246,6 +246,13 @@ def pick_with_claude(transcript_text: str, streamer: str, stream_title: str,
         "start_sec/end_sec בשניות מתחילת הלייב.\n\n"
         f"<transcript>\n{transcript_text}\n</transcript>"
     )
+    try:
+        from .learning import lessons
+        learned = lessons(streamer)
+    except Exception:  # noqa: BLE001
+        learned = ""
+    if learned:
+        user = learned + "\n\n" + user
     content = _images(frames or []) + [{"type": "text", "text": user}]
     return _ask(cfg, SYSTEM_PROMPT, content, CLIP_SCHEMA, effort="high", max_tokens=32000)["clips"]
 
