@@ -161,6 +161,24 @@
         <label>פרטיות הסרטונים בהעלאה</label>
         <select id="s_privacy"><option value="private">פרטי (מומלץ בהתחלה)</option><option value="unlisted">לא רשום</option><option value="public">ציבורי</option></select>
         <label style="display:flex;gap:8px;align-items:center;margin-top:14px;color:var(--text)"><input type="checkbox" id="s_auto" style="width:auto"> להעלות אוטומטית כל קליפ שנחתך (בלי לאשר ידנית)</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:10px;color:var(--text)"><input type="checkbox" id="s_sched" style="width:auto"> ⏰ לפרסם בשעות שיא בישראל (12:00–22:00) – בסרטונים ציבוריים</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:10px;color:var(--text)"><input type="checkbox" id="s_music" style="width:auto"> 🎵 להסיר מוזיקה ברקע (הגנה מחסימות זכויות יוצרים)</label>
+      </div>
+
+      <div class="card">
+        <h2>📲 התראות לטלפון (טלגרם)</h2>
+        <div class="hint" id="tgHint"></div>
+        <ol class="hint" style="line-height:1.8">
+          <li>בטלגרם, חפש <b dir="ltr">@BotFather</b>, שלח לו <b dir="ltr">/newbot</b>, ותן שם לבוט (למשל ClipBot של Swift).</li>
+          <li>הוא ישלח לך <b>טוקן</b> (שורה ארוכה עם נקודתיים). העתק אותו והדבק כאן. <b>לא לשלוח אותו לאף אחד.</b></li>
+          <li>פתח את הבוט החדש שלך ושלח לו "היי". ואז לחץ "חבר".</li>
+        </ol>
+        <input id="tg_token" type="password" placeholder="123456789:ABC..." style="direction:ltr">
+        <div class="row" style="margin-top:10px">
+          <button class="btn primary" onclick="tgConnect()">🔗 חבר</button>
+          <button class="btn danger small" onclick="api('/api/telegram',{disconnect:true}).then(load)">התנתק</button>
+        </div>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="s_approve" style="width:auto"> 👍 אישור לפני העלאה: כל קליף נשלח לטלפון ועולה רק אחרי שלחצת "להעלות"</label>
       </div>
 
       <div class="card">
@@ -413,6 +431,8 @@ function fillSettings() {
   $("claudeHint").textContent = s.has_claude_key ? "✓ יש מפתח שמור" : "אין מפתח עדיין";
   $("s_thumbai").checked = s.thumb_ai; $("s_repo").value = s.update_repo ? "https://github.com/" + s.update_repo : "";
   $("s_autoupd").checked = s.auto_update; $("s_intro").checked = s.long_intro;
+  $("s_sched").checked = s.schedule; $("s_music").checked = s.remove_music; $("s_approve").checked = s.require_approval;
+  $("tgHint").textContent = s.telegram ? "✓ מחובר – ההתראות מגיעות לטלגרם" : s.telegram_token ? "הטוקן שמור – שלח הודעה לבוט ולחץ חבר" : "לא מחובר";
   $("logoHint").textContent = s.has_logo ? "✓ הועלה" : "(עוד לא הועלה)";
   $("b_slug").innerHTML = S.streamers.map(x => `<option value="${esc(x.slug)}">${esc(x.display_name)}</option>`).join("");
 }
@@ -422,8 +442,13 @@ async function saveSettings() {
     privacy: $("s_privacy").value, auto_upload: $("s_auto").checked, use_claude: $("s_claude").checked,
     max_long_clips: +$("s_long").value, max_shorts: +$("s_shorts").value, stream_quality: $("s_quality").value,
     delete_after_days: +$("s_days").value, chunk_minutes: +$("s_chunk").value, transcription_model: $("s_model").value, claude_key: $("s_key").value,
-    thumb_ai: $("s_thumbai").checked, long_intro: $("s_intro").checked, auto_update: $("s_autoupd").checked, update_repo: $("s_repo").value });
+    thumb_ai: $("s_thumbai").checked, long_intro: $("s_intro").checked, auto_update: $("s_autoupd").checked, update_repo: $("s_repo").value,
+    schedule: $("s_sched").checked, remove_music: $("s_music").checked, require_approval: $("s_approve").checked });
   $("s_key").value = ""; toast("ההגדרות נשמרו ✓"); load();
+}
+async function tgConnect() {
+  try { await api("/api/telegram", {token: $("tg_token").value}); } catch (e) { $("tg_token").value = ""; load(); return; }
+  $("tg_token").value = ""; toast("✓ טלגרם מחובר! בדוק שקיבלת הודעה בבוט"); load();
 }
 async function uploadSecret() {
   const f = $("secretFile").files[0]; if (!f) return toast("בחר קובץ קודם", true);

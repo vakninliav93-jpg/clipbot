@@ -7,7 +7,7 @@ import time
 import logging
 from pathlib import Path
 
-from . import editor, highlights, intro, media, progress, thumbnail, transcribe, youtube
+from . import editor, highlights, intro, media, progress, telegram, thumbnail, transcribe, youtube
 
 log = logging.getLogger("clipbot.pipeline")
 
@@ -79,6 +79,7 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
         sel_cache.write_text(json.dumps(clips, ensure_ascii=False), encoding="utf-8")
     if not clips:
         log.info("🥱 בקטע %s לא היה שום דבר מעניין מספיק לערוץ – לא יוצר קליפים ולא מעלה.", folder.name)
+        telegram.notify(f"🥱 {streamer}: עברתי על {total / 60:.0f} דקות לייב ולא היה שם משהו שווה לערוץ.")
         (work / "skipped.json").write_text(json.dumps({"reason": "boring"}))
         clear_resume(work)
         progress.finish(folder.name)
@@ -159,6 +160,11 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
     clear_resume(work)
     log.info("🏁 סיימתי את %s תוך %.1f דקות", folder.name, (time.time() - t_all) / 60)
     progress.finish(folder.name, learn=fresh)
+    n_s = sum(c["kind"] == "short" for c in clips)
+    telegram.notify(f"🎬 {streamer}: מוכנים {len(clips) - n_s} סרטונים ארוכים ו-{n_s} שורטס חדשים.")
+    if need_approval(cfg) and telegram.enabled():
+        for i, c in enumerate(clips):
+            telegram.ask_approval(folder.name, i, c)
 
     if upload and cfg.get("youtube", {}).get("auto_upload"):
         try:
@@ -166,6 +172,19 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
         except Exception as e:  # noqa: BLE001
             log.warning("העלאה אוטומטית נכשלה: %s", e)
     return clips
+
+
+def need_approval(cfg: dict) -> bool:
+    """"אישור לפני העלאה": קליף עולה אוטומטית רק אחרי 👍 בטלגרם."""
+    return bool(cfg.get("youtube", {}).get("require_approval")) and telegram.enabled()
+
+
+def set_decision(manifest: Path, index: int, ok: bool) -> dict:
+    with _upload_lock:
+        clips = json.loads(manifest.read_text(encoding="utf-8"))
+        clips[index]["approved"] = ok
+        manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
+    return clips[index]
 
 
 def clear_resume(work: Path) -> None:
@@ -216,20 +235,24 @@ def upload_one(manifest: Path, index: int, cfg: dict, service=None) -> str:
         clips[index]["youtube_id"] = vid
         manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
         log.info("⬆️ הועלה ליוטיוב: %s", c["title"])
+        telegram.notify(f"⬆️ עלה ליוטיוב: {c['title']}\nhttps://youtu.be/{vid}")
         return vid
     finally:
         with _upload_lock:
             _uploading.discard(key)
 
 
-def pending_uploads(manifest: Path) -> list[int]:
-    """אינדקסים של קליפים שעוד לא הועלו – שורטס קודם (הם מביאים מנויים מהר)."""
+def pending_uploads(manifest: Path, cfg: dict | None = None) -> list[int]:
+    """אינדקסים של קליפים שעוד לא הועלו – שורטס קודם (הם מביאים מנויים מהר).
+    במצב "אישור לפני העלאה" – רק מה שאושר ב-👍."""
+    approval = need_approval(cfg) if cfg else False
     try:
         clips = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     idx = [i for i, c in enumerate(clips)
-           if not c.get("youtube_id") and not c.get("deleted") and Path(c.get("file") or "").is_file()]
+           if not c.get("youtube_id") and not c.get("deleted") and Path(c.get("file") or "").is_file()
+           and c.get("approved") is not False and (not approval or c.get("approved") is True)]
     return sorted(idx, key=lambda i: clips[i]["kind"] != "short")
 
 
@@ -238,7 +261,7 @@ def upload_clips(manifest: Path, cfg: dict, slug: str = "") -> int:
     quota = youtube.DailyQuota(Path(cfg["paths"]["work"]) / "upload_quota.json",
                                cfg["youtube"].get("max_uploads_per_day", 6))
     service, n = None, 0
-    for i in pending_uploads(manifest):
+    for i in pending_uploads(manifest, cfg):
         if quota.remaining() <= 0:
             log.info("הגענו למכסת ההעלאות היומית – השאר יועלו אוטומטית מחר")
             break

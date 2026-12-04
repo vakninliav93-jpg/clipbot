@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import highlights, kick, pipeline, progress, recorder
+from . import highlights, kick, pipeline, progress, recorder, telegram
 
 log = logging.getLogger("clipbot.service")
 
@@ -192,6 +192,7 @@ class ClipService:
             except highlights.ClaudeUnavailable as e:
                 # התמלול נשמר. מחזירים לתור ומחכים – בלי Claude הקליפים יוצאים גרועים
                 if self.claude_problem != str(e):
+                    telegram.notify(f"⛔ {e} – בחירת הקליפים מחכה עד שזה יסודר.")
                     log.warning("⛔ %s – עוצר את בחירת הקליפים עד שזה יסודר. ההקלטות מחכות בתור "
                                 "ולא הולכות לאיבוד (התמלול ממשיך). בודק שוב כל 10 דקות.", e)
                 self.claude_problem = str(e)

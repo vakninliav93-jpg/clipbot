@@ -18,10 +18,10 @@ from flask import Flask, abort, jsonify, request, send_file
 ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 
-from . import branding, intro, learning, progress, thumbnail, updater, youtube
+from . import branding, intro, learning, progress, telegram, thumbnail, updater, youtube
 from . import media as media_mod  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
-from .pipeline import clear_resume, pending_uploads, upload_clips, upload_one  # noqa: E402
+from .pipeline import clear_resume, pending_uploads, set_decision, upload_clips, upload_one  # noqa: E402
 from .service import ClipService, LogBuffer  # noqa: E402
 
 CONFIG_PATH = ROOT / "config.yaml"
@@ -179,6 +179,11 @@ def state():
             "long_intro": all(intro.settings(cfg).values()),
             "has_logo": bool(list((Path(cfg["paths"]["output"]) / "_branding").glob("channel_logo.*"))),
             "update_repo": cfg["updates"].get("repo", ""),
+            "telegram": bool(cfg.get("telegram", {}).get("chat_id")),
+            "telegram_token": bool(cfg.get("telegram", {}).get("token")),
+            "require_approval": bool(cfg["youtube"].get("require_approval")),
+            "schedule": cfg["youtube"].get("schedule", True),
+            "remove_music": cfg.get("editing", {}).get("remove_music", True),
             "auto_update": cfg["updates"].get("auto", True),
         },
         "update": update_info,
@@ -432,6 +437,12 @@ def settings():
         cfg["youtube"]["auto_upload"] = bool(b["auto_upload"])
     if "privacy" in b:
         cfg["youtube"]["privacy"] = b["privacy"]
+    if "require_approval" in b:
+        cfg["youtube"]["require_approval"] = bool(b["require_approval"])
+    if "schedule" in b:
+        cfg["youtube"]["schedule"] = bool(b["schedule"])
+    if "remove_music" in b:
+        cfg.setdefault("editing", {})["remove_music"] = bool(b["remove_music"])
     if "thumb_ai" in b:
         cfg["thumbnail"]["use_ai"] = bool(b["thumb_ai"])
     if "long_intro" in b:
@@ -610,6 +621,54 @@ def youtube_disconnect():
     return jsonify(ok=True)
 
 
+def on_telegram_decision(folder: str, i: int, ok: bool) -> None:
+    """👍 / 👎 מהטלפון."""
+    m = Path(cfg["paths"]["output"]) / folder / "clips.json"
+    if not m.exists():
+        return
+    c = set_decision(m, i, ok)
+    log.info("📲 %s בטלגרם: %s", "אושר" if ok else "נדחה", c.get("title", ""))
+    if ok and not c.get("youtube_id") and Path(cfg["youtube"]["token_file"]).exists():
+        cid = f"{folder}/{i}"
+        uploads[cid] = "uploading"
+
+        def run():
+            try:
+                upload_one(m, i, cfg)
+                uploads.pop(cid, None)
+            except Exception as e:  # noqa: BLE001
+                uploads[cid] = f"error: {e}"
+                telegram.notify(f"⚠️ ההעלאה של \"{c.get('title', '')}\" נכשלה: {e}")
+        threading.Thread(target=run, daemon=True).start()
+
+
+@app.post("/api/telegram")
+def telegram_setup():
+    b = request.json or {}
+    t = cfg.setdefault("telegram", {})
+    if b.get("disconnect"):
+        cfg["telegram"] = {}
+        save_config()
+        return jsonify(ok=True)
+    if b.get("token"):
+        t["token"] = b["token"].strip()
+        t.pop("chat_id", None)
+    if not t.get("token"):
+        return jsonify(error="קודם צריך להדביק את הטוקן של הבוט"), 400
+    try:
+        chat = telegram.find_chat()
+    except Exception as e:  # noqa: BLE001
+        save_config()
+        return jsonify(error=f"הטוקן לא עובד ({e}). תבדוק שהעתקת אותו נכון מ-BotFather"), 400
+    if not chat:
+        save_config()
+        return jsonify(error="הטוקן נשמר ✓ עכשיו פתח את הבוט שלך בטלגרם, שלח לו הודעה כלשהי (למשל 'היי'), ולחץ שוב 'חבר'"), 400
+    t["chat_id"], t["enabled"] = chat, True
+    save_config()
+    telegram.notify("✅ ClipBot מחובר! מעכשיו תקבל כאן התראות על קליפים חדשים.")
+    return jsonify(ok=True)
+
+
 def auto_upload_loop() -> None:
     """כל שעה: אם ההעלאה האוטומטית פועלת ויש מכסה – מעלה קליפים שנשארו (למשל כי נגמרה המכסה אתמול)."""
     time.sleep(120)
@@ -620,7 +679,7 @@ def auto_upload_loop() -> None:
                 for m in manifests():  # הכי חדשים קודם
                     if m.stat().st_mtime < week:
                         continue
-                    if m.parent.name in service.processing or not pending_uploads(m):
+                    if m.parent.name in service.processing or not pending_uploads(m, cfg):
                         continue
                     quota = youtube.DailyQuota(Path(cfg["paths"]["work"]) / "upload_quota.json",
                                                cfg["youtube"].get("max_uploads_per_day", 6))
@@ -666,6 +725,7 @@ def main() -> None:
         threading.Thread(target=service.check_all, daemon=True).start()
     threading.Thread(target=auto_update_loop, daemon=True).start()
     threading.Thread(target=auto_upload_loop, daemon=True).start()
+    telegram.start(cfg, on_telegram_decision)
     if os.environ.get("CLIPBOT_NO_BROWSER") != "1":
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
