@@ -21,7 +21,7 @@ os.chdir(ROOT)
 from . import branding, intro, progress, thumbnail, updater, youtube
 from . import media as media_mod  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
-from .pipeline import pending_uploads, upload_clips, upload_one  # noqa: E402
+from .pipeline import clear_resume, pending_uploads, upload_clips, upload_one  # noqa: E402
 from .service import ClipService, LogBuffer  # noqa: E402
 
 CONFIG_PATH = ROOT / "config.yaml"
@@ -255,6 +255,8 @@ def process_recording(name):
     folder = Path(cfg["paths"]["recordings"]) / name
     if not folder.is_dir() or ".." in name:
         abort(404)
+    if (Path(cfg["paths"]["output"]) / name / "clips.json").exists():
+        clear_resume(Path(cfg["paths"]["work"]) / name)  # "עבד מחדש" = לבחור קליפים חדשים
     service.process_folder(folder)
     return jsonify(ok=True)
 

@@ -67,9 +67,16 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
     (work / "skipped.json").unlink(missing_ok=True)
 
     progress.update(folder.name, "select")
-    t0 = time.time()
-    clips = highlights.select_highlights(video, folder, segments, loud, meta, streamer, total, cfg)
-    log.info("🧠 נבחרו %d קליפים (%.1f דקות)", len(clips), (time.time() - t0) / 60)
+    # אם העיבוד נקטע (עדכון/כיבוי) – ממשיכים מאיפה שעצרנו, בלי לבחור ולחתוך הכול מחדש
+    sel_cache = work / "selection.json"
+    if sel_cache.exists():
+        clips = json.loads(sel_cache.read_text(encoding="utf-8"))
+        log.info("↩️ ממשיך עיבוד שנקטע: %d קליפים כבר נבחרו", len(clips))
+    else:
+        t0 = time.time()
+        clips = highlights.select_highlights(video, folder, segments, loud, meta, streamer, total, cfg)
+        log.info("🧠 נבחרו %d קליפים (%.1f דקות)", len(clips), (time.time() - t0) / 60)
+        sel_cache.write_text(json.dumps(clips, ensure_ascii=False), encoding="utf-8")
 
     try:  # לתקציר בפתיח: איפה היו הרגעים הכי חמים
         hype = highlights.hype_curve(
@@ -82,6 +89,10 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
         base = out_dir / f"{i:02d}_{c['kind']}_{_safe(c['title'])}"
         mp4 = base.with_suffix(".mp4")
         jpg = base.with_suffix(".jpg")
+        done = work / f"done_{i:02d}.json"
+        if done.exists() and mp4.exists():
+            c.update(json.loads(done.read_text(encoding="utf-8")))
+            continue
         t0 = time.time()
         if c["kind"] == "short":
             editor.cut_short(video, c["start_sec"], c["end_sec"], mp4, segments, cfg)
@@ -108,11 +119,13 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
             log.warning("טאמבנייל נכשל: %s", e)
         c["file"], c["thumbnail"], c["source"] = str(mp4), str(jpg), str(video)
         c["streamer"], c["slug"] = streamer, slug
+        done.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
         log.info("  ✂️  %s (%s, %.0fs) – חיתוך %.0f שנ', טאמבנייל %.0f שנ'", c["title"], c["kind"],
                  c["end_sec"] - c["start_sec"], t_cut, time.time() - t0)
 
     manifest = out_dir / "clips.json"
     manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
+    clear_resume(work)
     log.info("🏁 סיימתי את %s תוך %.1f דקות", folder.name, (time.time() - t_all) / 60)
     progress.finish(folder.name, learn=fresh)
 
@@ -122,6 +135,12 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
         except Exception as e:  # noqa: BLE001
             log.warning("העלאה אוטומטית נכשלה: %s", e)
     return clips
+
+
+def clear_resume(work: Path) -> None:
+    """מוחק את סימוני "איפה עצרנו" (כשסיימנו, או כשמבקשים לעבד מחדש מאפס)."""
+    for f in [work / "selection.json", *work.glob("done_*.json")]:
+        f.unlink(missing_ok=True)
 
 
 _upload_lock = threading.Lock()
