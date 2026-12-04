@@ -217,7 +217,8 @@ def _images(frames: list[tuple[float, str]], label: str = "תמונה מהמסך
 def _ask(cfg: dict, system: str, content: list, schema: dict, effort: str = "medium",
          max_tokens: int = 16000) -> dict:
     import anthropic
-    resp = anthropic.Anthropic().beta.messages.create(
+    # stream: בקשות ארוכות (הרבה תמלול + תמונות) חייבות להיות בסטרימינג, אחרת הספרייה מסרבת
+    with anthropic.Anthropic().beta.messages.stream(
         model=cfg["highlights"].get("claude_model", "claude-opus-5-5"),
         max_tokens=max_tokens,
         betas=["server-side-fallback-2026-07-01"],
@@ -226,7 +227,8 @@ def _ask(cfg: dict, system: str, content: list, schema: dict, effort: str = "med
         output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
         system=system,
         messages=[{"role": "user", "content": content}],
-    )
+    ) as stream:
+        resp = stream.get_final_message()
     if resp.stop_reason in ("refusal", "max_tokens"):
         raise RuntimeError(f"Claude stop_reason={resp.stop_reason}")
     return json.loads(next(b.text for b in resp.content if b.type == "text"))
@@ -448,6 +450,10 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
             if why:
                 raise ClaudeUnavailable(why) from e
             log.warning("בחירה עם Claude נכשלה (%s) – עובר לבחירה לפי הייפ", e)
+            clips = validate(pick_heuristic(hype, streamer, cfg), total, cfg, segments)
+            if not clips:  # לא לסמן "לא היה מעניין" רק כי הייתה תקלה – ננסה שוב בפעם הבאה
+                raise RuntimeError(f"בחירת הקליפים נכשלה: {e}") from e
+            return clips
     return validate(pick_heuristic(hype, streamer, cfg), total, cfg, segments)
 
 
