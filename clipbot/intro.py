@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
-from .media import seek_input
+from .media import seek_input, video_encoder
 from .thumbnail import _fit_lines, _font, _rtl
 
 log = logging.getLogger("clipbot.intro")
@@ -142,7 +142,7 @@ def render_logo_intro(bg: Image.Image, logo: Image.Image, title: str, accent: tu
     bar = _title_bar(title, accent, cfg) if title else None
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", *_whoosh_audio(dur),
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+           *video_encoder(18, fast=True),
            "-c:a", "aac", "-b:a", "160k", "-t", f"{dur:.2f}", str(out)]
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     try:
@@ -349,7 +349,7 @@ def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: d
         parts.append(f"[{vlabel}][am]")
         fc.append("".join(parts) + f"concat=n={len(parts)}:v=1:a=1[v][a]")
         cmd = ["ffmpeg", "-y", "-loglevel", "error", *ins, "-filter_complex", ";".join(fc),
-               "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+               "-map", "[v]", "-map", "[a]", *video_encoder(20),
                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:

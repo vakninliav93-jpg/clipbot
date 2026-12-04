@@ -58,3 +58,32 @@ def has_audio(video: Path) -> bool:
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
                         "stream=index", "-of", "csv=p=0", str(video)], capture_output=True, text=True)
     return bool(r.stdout.strip())
+
+
+_NVENC: bool | None = None
+_NVENC_ARGS = ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-b:v", "0", "-pix_fmt", "yuv420p"]
+
+
+def _nvenc_ok() -> bool:
+    """בודק פעם אחת אם אפשר לקודד וידאו בכרטיס המסך (NVENC של NVIDIA – מהיר פי כמה מהמעבד)."""
+    global _NVENC
+    if _NVENC is None:
+        try:
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                "testsrc2=s=1280x720:r=30:d=1", *_NVENC_ARGS, "-cq", "21",
+                                "-f", "null", "-"], capture_output=True, timeout=60)
+            _NVENC = r.returncode == 0
+        except Exception:  # noqa: BLE001
+            _NVENC = False
+        import logging
+        logging.getLogger("clipbot.media").info(
+            "🎞️ קידוד וידאו: %s", "בכרטיס המסך (NVENC) 🚀" if _NVENC else "במעבד (איטי יותר)")
+    return _NVENC
+
+
+def video_encoder(quality: int = 20, fast: bool = False) -> list[str]:
+    """ארגומנטים לקידוד: כרטיס המסך אם אפשר, אחרת המעבד. quality: נמוך = איכות גבוהה."""
+    if _nvenc_ok():
+        return [*_NVENC_ARGS, "-cq", str(quality + 1)]
+    return ["-c:v", "libx264", "-preset", "veryfast" if fast else "fast", "-crf", str(quality),
+            "-pix_fmt", "yuv420p"]

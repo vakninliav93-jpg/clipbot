@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .media import has_audio, seek_input
+from .media import has_audio, seek_input, video_encoder
 
 log = logging.getLogger("clipbot.editor")
 
@@ -118,7 +118,7 @@ def cut_long(video: Path, start: float, end: float, out: Path) -> Path:
         amap = ["-map", "[a]"]
     subprocess.run([
         "ffmpeg", "-y", "-loglevel", "error", *inp, "-filter_complex", fc, "-map", "[v]", *amap,
-        "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+        *video_encoder(20),
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out),
     ], check=True)
     return out
@@ -158,7 +158,7 @@ def cut_short(video: Path, start: float, end: float, out: Path, segments: list[d
         amap = ["-map", "[a]"]
     subprocess.run([
         "ffmpeg", "-y", "-loglevel", "error", *inp, "-filter_complex", vf, "-map", "[v]", *amap,
-        "-c:v", "libx264", "-preset", "medium", "-crf", "21",
+        *video_encoder(21),
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out.name,
     ], check=True, cwd=out.parent)
     return out
