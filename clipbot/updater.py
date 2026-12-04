@@ -59,6 +59,16 @@ def check(cfg: dict) -> dict:
     try:
         url = f"https://raw.githubusercontent.com/{_repo(cfg)}/{_branch(cfg)}/VERSION?t={int(time.time())}"
         latest = _get(url).decode().strip()
+        try:   # raw.githubusercontent לפעמים מחזיר עותק ישן מהמטמון עד 5 דקות – בודקים גם דרך ה-API
+            api = f"https://api.github.com/repos/{_repo(cfg)}/contents/VERSION?ref={_branch(cfg)}"
+            req = urllib.request.Request(api, headers={"Accept": "application/vnd.github.raw",
+                                                       "User-Agent": "ClipBot"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                other = r.read().decode().strip()
+            if _parse(other) > _parse(latest):
+                latest = other
+        except Exception:  # noqa: BLE001
+            pass
         res["latest"] = latest
         res["available"] = _parse(latest) > _parse(cur)
     except Exception as e:  # noqa: BLE001
