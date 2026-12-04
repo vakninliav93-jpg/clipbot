@@ -131,15 +131,183 @@ def _ai_pick(frames: list, title: str, text: str, cfg: dict,
         return None
 
 
+CLEAN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "remove": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "what": {"type": "string"},
+                    "in_front": {"type": "boolean"},
+                    "x0": {"type": "integer"}, "y0": {"type": "integer"},
+                    "x1": {"type": "integer"}, "y1": {"type": "integer"},
+                },
+                "required": ["what", "in_front", "x0", "y0", "x1", "y1"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["remove"],
+    "additionalProperties": False,
+}
+
+CLEAN_PROMPT = """זו גזירה אוטומטית של סטרימר על רקע ירוק, בשביל טאמבנייל ליוטיוב.
+לפעמים הגזירה תופסת בטעות דברים שהם לא האדם: מיקרופון, זרוע של מיקרופון, כיסא גיימינג (משענת/כנפיים
+מאחורי הראש או הכתפיים), בובה, מנורה, טקסט/צ'אט/גרפיקה מהשידור, או חלק מאדם אחר.
+סמן מלבן לכל דבר כזה שצריך למחוק. קואורדינטות 0–1000 יחסית לרוחב ולגובה של התמונה (0,0 = שמאל למעלה).
+in_front=true אם החפץ נמצא לפני הגוף ומסתיר חלק ממנו (למשל מיקרופון מול הכתף/החזה),
+in_front=false אם הוא מאחורי האדם או לידו (משענת כיסא, דברים ברקע).
+אל תסמן: את הגוף, הפנים, השיער, הידיים, הבגדים, האוזניות או משקפיים – הם חלק מהאדם.
+אם אין מה למחוק – החזר רשימה ריקה."""
+
+
+def _erase_objects(person: Image.Image, boxes: list[tuple], face: tuple | None = None) -> Image.Image:
+    """מוחק מהגזירה חפצים (מיקרופון, כיסא...) לפי מלבנים יחסיים (0..1),
+    ומשלים את הגוף שהיה מאחוריהם (למשל הכתף מתחת למיקרופון) כדי שלא יישאר חור."""
+    import cv2
+    import numpy as np
+    W, H = person.size
+    rgb = np.array(person.convert("RGB"))
+    a0 = np.array(person.getchannel("A")) > 128
+    a = a0.copy()
+    for b in boxes:
+        x0, y0, x1, y1 = b[:4]
+        in_front = b[4] if len(b) > 4 else True
+        bx0, by0 = int(max(0, x0 - 0.02) * W), int(max(0, y0 - 0.02) * H)
+        bx1, by1 = int(min(1, x1 + 0.02) * W), int(min(1, y1 + 0.02) * H)
+        if bx1 - bx0 < 4 or by1 - by0 < 4:
+            continue
+        box = np.zeros_like(a)
+        box[by0:by1, bx0:bx1] = True
+        if face:  # אף פעם לא מוחקים את הפנים (גם אם המלבן קצת גדול מדי)
+            fx, fy, fw, fh = face
+            box[max(0, int(fy - fh * 0.2)):int(fy + fh * 1.15), max(0, int(fx - fw * 0.2)):int(fx + fw * 1.2)] = False
+        kept = a & ~box
+        # ממלאים רק איפה שיש גוף משני הצדדים ומתחת (כמו כתף מתחת למיקרופון),
+        # ולא מעל קו הכתף – שם זה באמת רקע
+        def top_at(cols):  # השורה העליונה של הגוף בתוך גובה המלבן, בעמודות שליד המלבן
+            if cols.stop <= 0 or cols.start >= W:
+                return None
+            hit = np.where(kept[by0:by1, max(0, cols.start):min(W, cols.stop)].any(axis=1))[0]
+            return by0 + int(hit[0]) if len(hit) else None
+        tl = top_at(range(bx0 - 4, bx0))
+        tr = top_at(range(bx1, bx1 + 4))
+        if not in_front or (tl is None and tr is None):   # חפץ מאחורה – רק מוחקים
+            fill = np.zeros_like(a)
+        else:
+            tl = tr if tl is None else tl
+            tr = tl if tr is None else tr
+            yy, xx = np.mgrid[0:H, 0:W]
+            line = tl + (tr - tl) * (xx - bx0) / max(1, bx1 - bx0)   # קו הכתף מתחת לחפץ
+            below = np.zeros_like(a)          # יש גוף איפשהו מתחת, באותה עמודה
+            below[:, bx0:bx1] = np.flipud(np.logical_or.accumulate(np.flipud(kept[:, bx0:bx1]), axis=0))
+            fill = box & (yy >= line) & below
+        a = kept | fill
+        if fill.any():                     # צובעים את המקום מחדש מהגוף שמסביב
+            rgb = cv2.inpaint(rgb, ((box & ~kept) * 255).astype("uint8"), 15, cv2.INPAINT_TELEA)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(a.astype("uint8"))
+    if n > 1:
+        a = lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    out = Image.fromarray(rgb).convert("RGBA")
+    out.putalpha(Image.fromarray((a * 255).astype("uint8")).filter(ImageFilter.GaussianBlur(1.2)))
+    bb = out.getchannel("A").getbbox()
+    return out.crop(bb) if bb else person
+
+
+def _ai_clean(person: Image.Image, cfg: dict) -> Image.Image:
+    """Claude מסתכל על הגזירה ומסמן חפצים שנתפסו בטעות (מיקרופון, כיסא...) – והם נמחקים."""
+    if not cfg.get("thumbnail", {}).get("use_ai", True) or not os.environ.get("ANTHROPIC_API_KEY"):
+        return person
+    try:
+        import anthropic
+        prev = Image.new("RGB", person.size, (0, 200, 0))
+        prev.paste(person, (0, 0), person)
+        prev.thumbnail((900, 900))
+        buf = io.BytesIO()
+        prev.save(buf, "JPEG", quality=85)
+        resp = anthropic.Anthropic().beta.messages.create(
+            model=cfg.get("highlights", {}).get("claude_model", "claude-opus-5-5"),
+            max_tokens=3000,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": CLEAN_SCHEMA}},
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                             "data": base64.b64encode(buf.getvalue()).decode()}},
+                {"type": "text", "text": CLEAN_PROMPT}]}],
+        )
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            return person
+        items = json.loads(next(b.text for b in resp.content if b.type == "text"))["remove"]
+        boxes = [(i["x0"] / 1000, i["y0"] / 1000, i["x1"] / 1000, i["y1"] / 1000, i["in_front"]) for i in items
+                 if 0 <= i["x0"] < i["x1"] <= 1000 and 0 <= i["y0"] < i["y1"] <= 1000]
+        # הגנה: לא מוחקים מלבן שמכסה את רוב התמונה (כנראה טעות)
+        boxes = [b for b in boxes if (b[2] - b[0]) * (b[3] - b[1]) < 0.35]
+        if boxes:
+            log.info("🧽 מוחק מהטאמבנייל: %s", ", ".join(i["what"] for i in items)[:120])
+            out = _erase_objects(person, boxes, person.info.get("face"))
+            return out
+    except Exception as e:  # noqa: BLE001
+        log.warning("ניקוי הגזירה עם AI נכשל (%s)", e)
+    return person
+
+
 # ---------- הסרת רקע ----------
 
 _rembg_session = None
+
+
+BIREFNET = "birefnet-portrait"
+
+
+def _strong_model_ok() -> str | None:
+    """מודל הגזירה החזק (BiRefNet) מדויק בהרבה (מוריד כיסאות, שיער חד) אבל כבד:
+    על כרטיס מסך – מהיר; על המעבד – צריך ~9GB זיכרון פנוי. מחזיר 'gpu' / 'cpu' / None."""
+    try:
+        import onnxruntime as ort
+        if "CUDAExecutionProvider" in ort.get_available_providers():
+            return "gpu"
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        import psutil
+        if psutil.virtual_memory().available > 11 * 1024 ** 3:
+            return "cpu"
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 def _remove_bg(img: Image.Image) -> Image.Image | None:
     global _rembg_session
     try:
         from rembg import new_session, remove
+    except Exception as e:  # noqa: BLE001
+        log.warning("הסרת רקע לא זמינה (%s)", e)
+        return None
+    mode = _strong_model_ok()
+    if mode:
+        try:
+            log.info("✂️ גוזר עם המודל המדויק (BiRefNet על ה%s; בפעם הראשונה מוריד ~1GB)",
+                     "כרטיס מסך" if mode == "gpu" else "מעבד")
+            providers = (["CUDAExecutionProvider", "CPUExecutionProvider"] if mode == "gpu"
+                         else ["CPUExecutionProvider"])
+            import onnxruntime as ort
+            so = ort.SessionOptions()
+            so.enable_cpu_mem_arena = False      # פחות זיכרון בשיא
+            so.enable_mem_pattern = False
+            sess = new_session(BIREFNET, providers=providers, sess_opts=so)
+            try:
+                return remove(img, session=sess)
+            finally:
+                del sess          # משחררים את הזיכרון מיד – לא להעמיס על ההקלטות והתמלול
+                import gc
+                gc.collect()
+        except Exception as e:  # noqa: BLE001
+            log.warning("המודל המדויק נכשל (%s) – עובר למודל הרגיל", str(e)[:150])
+    try:
         if _rembg_session is None:
             log.info("טוען מודל AI להסרת רקע (בפעם הראשונה מוריד ~170MB)...")
             _rembg_session = new_session("u2net_human_seg")
@@ -195,13 +363,13 @@ def _person_prior(size: tuple[int, int], face: tuple[float, float, float, float]
     m = Image.new("L", (W, H), 0)
     d = ImageDraw.Draw(m)
     # ראש (כולל שיער/אוזניות)
-    d.ellipse([cx - fw * 1.05, fy - fh * 0.75, cx + fw * 1.05, fy + fh * 1.25], fill=255)
-    # צוואר וגוף – מתרחב כלפי מטה
-    chin = fy + fh * 0.95
-    d.polygon([(cx - fw * 0.55, chin), (cx + fw * 0.55, chin),
-               (cx + fw * 2.0, chin + fh * 1.1), (cx + fw * 2.0, H), (cx - fw * 2.0, H),
-               (cx - fw * 2.0, chin + fh * 1.1)], fill=255)
-    return m.filter(ImageFilter.GaussianBlur(fw * 0.08))
+    d.ellipse([cx - fw * 1.3, fy - fh * 0.85, cx + fw * 1.3, fy + fh * 1.35], fill=255)
+    # צוואר, כתפיים וגוף – מתרחב כלפי מטה (הגבולות האמיתיים נקבעים לפי הגזירה ומסגרת המצלמה)
+    chin = fy + fh * 0.9
+    d.polygon([(cx - fw * 0.9, chin), (cx + fw * 0.9, chin),
+               (cx + fw * 2.5, chin + fh * 0.9), (cx + fw * 2.6, H), (cx - fw * 2.6, H),
+               (cx - fw * 2.5, chin + fh * 0.9)], fill=255)
+    return m.filter(ImageFilter.GaussianBlur(fw * 0.25))
 
 
 def _cam_frame(img: Image.Image, face: tuple) -> tuple[int, int, int]:
@@ -233,6 +401,25 @@ def _cam_frame(img: Image.Image, face: tuple) -> tuple[int, int, int]:
         rows = [r for r in np.where(frac > 0.6)[0] if ys < r < H - 3]
         bottom = int(min(rows)) if rows else H
     return left, right, bottom
+
+
+def _frame_person(person: Image.Image) -> Image.Image:
+    """מסגור "ראש וכתפיים": חותכים את הגוף מתחת לחזה, כדי שבטאמבנייל הפנים וההבעה יהיו גדולים.
+    (אם הגוף נמשך עד הרצפה, הפנים יוצאים קטנים ולא רואים את ההבעה.)"""
+    f = person.info.get("face")
+    if not f:
+        return person
+    fx, fy, fw, fh = f
+    bottom = int(fy + fh * 4.2)
+    if bottom >= person.height * 0.95:
+        return person
+    cut = person.crop((0, 0, person.width, bottom))
+    bb = cut.getchannel("A").getbbox()
+    if not bb:
+        return person
+    out = cut.crop(bb)
+    out.info["face"] = (fx - bb[0], fy - bb[1], fw, fh)
+    return out
 
 
 def _cutout_at(img: Image.Image, face: tuple[float, float, float, float]) -> Image.Image | None:
@@ -274,7 +461,10 @@ def _cutout_at(img: Image.Image, face: tuple[float, float, float, float]) -> Ima
     except Exception:  # noqa: BLE001
         pass
     out.putalpha(a.filter(ImageFilter.GaussianBlur(1.2)))
-    return out.crop(a.getbbox())
+    bb = a.getbbox()
+    res = out.crop(bb)
+    res.info["face"] = (face[0] - bb[0], face[1] - bb[1], face[2], face[3])
+    return res
 
 
 # ---------- טקסט ----------
@@ -557,12 +747,16 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
         else:
             person = _cutout(big)
     if person is not None:
+        person = _frame_person(person)
+        if use_ai:
+            person = _ai_clean(person, cfg)
+    if person is not None:
         img = _style_ai(bg_frame, person, final_text, cfg, palette, badge)
         style = "ai"
     else:
         img = _style_classic(bg_frame, final_text, cfg, palette[0], badge)
         style = "classic"
-    img.save(out, "JPEG", quality=92)
+    img.save(out, "JPEG", quality=95, subsampling=0)  # טקסט חד, בלי מריחת צבעים
     return {"thumbnail_text": final_text, "thumb_style": style, "thumb_ai": bool(ai)}
 
 
