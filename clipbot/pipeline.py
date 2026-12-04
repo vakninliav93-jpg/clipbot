@@ -101,7 +101,20 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
             continue
         t0 = time.time()
         if c["kind"] == "short":
-            editor.cut_short(video, c["start_sec"], c["end_sec"], mp4, segments, cfg)
+            cam = None
+            try:
+                from . import faces
+                cam = faces.find_cam(video, work)
+            except Exception as e:  # noqa: BLE001
+                log.debug("find_cam: %s", e)
+            a, b = int(c["start_sec"]), int(c["end_sec"])
+            win = loud[a + 2:b - 1]
+            punch = (win.index(max(win)) + 2 + a - c["start_sec"]) if len(win) > 3 else None
+            try:
+                editor.cut_short(video, c["start_sec"], c["end_sec"], mp4, segments, cfg, cam=cam, punch_at=punch)
+            except Exception as e:  # noqa: BLE001
+                log.warning("העריכה החדשה של השורט נכשלה (%s) – עורך בסגנון הפשוט", e)
+                editor.cut_short(video, c["start_sec"], c["end_sec"], mp4, segments, cfg)
         else:
             ok = False
             try:
