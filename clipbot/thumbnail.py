@@ -665,6 +665,24 @@ def _fit_font(draw, text: str, cfg: dict, max_w: int, max_size: int, min_size: i
     return _font(cfg, min_size)
 
 
+def _any_face_shots(frames: list) -> list[tuple]:
+    """כשלא מזהים את הסטרימר לפי תמונה/מצלמה: הפרצוף הכי גדול וחד בפריימים של הקליף."""
+    from . import faces
+    out = []
+    for p in frames:
+        im = Image.open(p).convert("RGB")
+        Wf, Hf = im.size
+        for x, y, w, h, conf in faces.detect(im):
+            if conf < 0.8 or w < Wf * 0.035:
+                continue
+            x0, y0 = max(0, x - w * 1.4), max(0, y - h * 0.9)
+            x1, y1 = min(Wf, x + w * 2.4), min(Hf, y + h * 3.0)
+            crop = im.crop((int(x0), int(y0), int(x1), int(y1)))
+            out.append((w * conf, crop, (x - int(x0), y - int(y0), w, h)))
+    out.sort(key=lambda t: -t[0])
+    return [(c, f) for _, c, f in out[:6]]
+
+
 def _generated_bg(scene: str, cfg: dict) -> Image.Image | None:
     """רקע שנוצר ב-AI ליצירת תמונות (OpenAI gpt-image-1) – רק אם הוגדר מפתח. בערך 4–6 סנט לתמונה."""
     key = cfg.get("thumbnail", {}).get("image_api_key")
@@ -745,10 +763,17 @@ def _style_pro(frame: Image.Image, person: Image.Image, text: str, cfg: dict, pa
     bg.paste(Image.new("RGBA", p.size, (255, 255, 255, 255)), (px, py), rim.point(lambda v: v * 0.55))
     bg.alpha_composite(p, (px, py))
 
+    return _pro_finish(bg, text, cfg, palette, badge, logo)
+
+
+def _pro_finish(bg: Image.Image, text: str, cfg: dict, palette: tuple, badge: str | None,
+                logo: Image.Image | None, max_w_frac: float = 0.56) -> Image.Image:
+    """הטקסט בסגנון ערוצי הקליפים (שורה לבנה + מילה צהובה על פס אדום) + לוגו + תג הסטרימר."""
+    bg = bg.convert("RGBA")
     # טקסט: למטה מימין
     top, main = _two_lines(text)
     d = ImageDraw.Draw(bg)
-    right, max_w = W - 34, int(W * 0.56)
+    right, max_w = W - 34, int(W * max_w_frac)
     mf = _fit_font(d, main, cfg, max_w - 60, 200, 60)
     ms = mf.size
     sw = max(6, ms // 9)
@@ -795,6 +820,22 @@ def _style_pro(frame: Image.Image, person: Image.Image, text: str, cfg: dict, pa
     if badge:
         _badge(bg, badge, cfg, palette[0], left=False)
     return bg
+
+
+def _style_scene(frame: Image.Image, text: str, cfg: dict, palette: tuple, badge: str | None,
+                 logo: Image.Image | None = None) -> Image.Image:
+    """אין פרצוף ברור: מה שקרה על המסך, מוגדל וחי, עם אותו טקסט מקצועי (לא סתם תמונה עם כיתוב)."""
+    img = _cover(frame)
+    w, h = img.size
+    img = img.crop((int(w * 0.06), int(h * 0.06), int(w * 0.94), int(h * 0.94))).resize((W, H), Image.LANCZOS)
+    img = ImageEnhance.Color(img).enhance(1.55)
+    img = ImageEnhance.Contrast(img).enhance(1.2).filter(ImageFilter.UnsharpMask(radius=2, percent=90))
+    vign = Image.radial_gradient("L").resize((W, H)).point(lambda v: max(0, int((v - 120) * 1.4)))
+    img = Image.composite(Image.new("RGB", (W, H), (0, 0, 0)), img, vign)
+    # כהות מאחורי הטקסט כדי שיקפוץ
+    shade = Image.linear_gradient("L").resize((W, H)).point(lambda v: max(0, (v - 110) * 255 // 300))
+    img = Image.composite(Image.new("RGB", (W, H), (0, 0, 0)), img, shade)
+    return _pro_finish(img, text, cfg, palette, badge, logo, max_w_frac=0.8)
 
 
 def _style_classic(frame: Image.Image, text: str, cfg: dict, accent: str, badge: str | None) -> Image.Image:
@@ -891,6 +932,11 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
             cam = faces.find_cam(video, work)
             if cam:
                 shots = [(c, None) for c in faces.streamer_shots(video, start, end, cam)[:6]]
+        if not shots and ref is None and want_cut:
+            try:  # אין תמונת הסטרימר ואין מצלמה קבועה – לוקחים את הפרצוף הכי גדול וחד בקליף
+                shots = _any_face_shots(ranked_frames)
+            except Exception as e:  # noqa: BLE001
+                log.debug("any face: %s", e)
 
         if shots:
             ai = _ai_pick([s[0] for s in shots], title or text, text, cfg,
@@ -910,27 +956,34 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
         palette = (tcfg.get("accent_color", "#53FC18"),) + PALETTES["green"][1:]
 
     person = None
-    if shot is not None:
-        big = _enhance_small(shot)
-        if focus is not None:
-            k = big.height / shot.height
-            person = _cutout_at(big, tuple(v * k for v in focus))
-        else:
-            person = _cutout(big)
-    if person is not None:
-        person = _frame_person(person)
-        if use_ai:
-            person = _ai_clean(person, cfg)
-    if person is not None and tcfg.get("style", "pro") == "pro":
+    try:  # שום תקלה בגזירה לא משאירה קליף בלי טאמבנייל
+        if shot is not None:
+            big = _enhance_small(shot)
+            if focus is not None:
+                k = big.height / shot.height
+                person = _cutout_at(big, tuple(v * k for v in focus))
+            else:
+                person = _cutout(big)
+        if person is not None:
+            person = _frame_person(person)
+            if use_ai:
+                person = _ai_clean(person, cfg)
+    except Exception as e:  # noqa: BLE001
+        log.warning("גזירת הסטרימר נכשלה (%s) – טאמבנייל בלי גזירה", e)
+        person = None
+    pro = tcfg.get("style", "pro") == "pro"
+    if pro and not ai:
+        palette = PALETTES["yellow"]
+    logo = None
+    try:
+        from .intro import channel_logo
+        logo = channel_logo(cfg)
+    except Exception:  # noqa: BLE001
+        pass
+    if person is not None and pro:
         cam = None
         try:
             cam = (faces.find_cam(video, work) or {}).get("box") if work else None
-        except Exception:  # noqa: BLE001
-            pass
-        logo = None
-        try:
-            from .intro import channel_logo
-            logo = channel_logo(cfg)
         except Exception:  # noqa: BLE001
             pass
         gen = _generated_bg(ai.get("scene", "") if ai else "", cfg)
@@ -941,11 +994,23 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
     elif person is not None:
         img = _style_ai(bg_frame, person, final_text, cfg, palette, badge)
         style = "ai"
+    elif pro:
+        gen = _generated_bg(ai.get("scene", "") if ai else "", cfg)
+        img = _style_scene(gen if gen is not None else bg_frame, final_text, cfg, palette, badge, logo)
+        style = "scene"
     else:
         img = _style_classic(bg_frame, final_text, cfg, palette[0], badge)
         style = "classic"
-    img.save(out, "JPEG", quality=95, subsampling=0)  # טקסט חד, בלי מריחת צבעים
+    save_jpeg(img, out)
     return {"thumbnail_text": final_text, "thumb_style": style, "thumb_ai": bool(ai)}
+
+
+def save_jpeg(img: Image.Image, out: Path) -> None:
+    """איכות מקסימלית – אבל יוטיוב לא מקבל טאמבנייל מעל 2MB, אז מורידים איכות רק אם צריך."""
+    for q, sub in ((95, 0), (92, 0), (90, 2), (85, 2), (78, 2)):
+        img.save(out, "JPEG", quality=q, subsampling=sub, optimize=True)
+        if out.stat().st_size < 1_900_000:
+            return
 
 
 _THUMB_LOCK = __import__("threading").Lock()
@@ -954,4 +1019,17 @@ _THUMB_LOCK = __import__("threading").Lock()
 def make_thumbnail(*args, **kwargs) -> dict:
     """עוטף: כשמעבדים כמה הקלטות במקביל – טאמבנייל אחד בכל פעם (מודלי הפנים משותפים)."""
     with _THUMB_LOCK:
-        return _make_thumbnail(*args, **kwargs)
+        try:
+            return _make_thumbnail(*args, **kwargs)
+        except Exception as e:  # noqa: BLE001
+            # רשת ביטחון: לפחות טאמבנייל פשוט ויפה מפריים של הקליף – אף פעם לא קליף בלי תמונה
+            log.warning("הטאמבנייל המלא נכשל (%s) – יוצר טאמבנייל פשוט", e)
+            video, start, end, text, out, cfg = args[:6]
+            with tempfile.TemporaryDirectory() as td:
+                frames = _frames(Path(video), start, end, 6, Path(td))
+                if not frames:
+                    raise
+                frame = Image.open(sorted(frames, key=_score, reverse=True)[0]).convert("RGB")
+                frame.load()
+            save_jpeg(_style_scene(frame, text, cfg, PALETTES["yellow"], kwargs.get("badge")), Path(out))
+            return {"thumbnail_text": text, "thumb_style": "scene", "thumb_ai": False}

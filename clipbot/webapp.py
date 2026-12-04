@@ -373,7 +373,12 @@ def edit_clip(folder, i):
                 try:
                     youtube.set_thumbnail(cfg, cur[i]["youtube_id"], out)
                 except Exception as e:  # noqa: BLE001
-                    log.warning("עדכון הטאמבנייל ביוטיוב נכשל: %s", e)
+                    why = youtube.thumb_problem(e)
+                    log.warning("עדכון הטאמבנייל ביוטיוב נכשל: %s (ננסה שוב אוטומטית)", why)
+                    with _manifest_lock:
+                        cur = json.loads(m.read_text(encoding="utf-8"))
+                        cur[i]["thumb_pending"] = why
+                        m.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
             thumb_jobs.pop(cid, None)
         except Exception as e:  # noqa: BLE001
             log.exception("יצירת טאמבנייל נכשלה")
@@ -675,6 +680,47 @@ def telegram_setup():
     return jsonify(ok=True)
 
 
+_thumb_warned = [0.0]
+
+
+def retry_thumbnails() -> None:
+    if not Path(cfg["youtube"]["token_file"]).exists():
+        return
+    svc = None
+    for m in manifests():
+        if m.stat().st_mtime < time.time() - 30 * 86400:
+            continue
+        data = json.loads(m.read_text(encoding="utf-8"))
+        changed = False
+        for c in data:
+            if not (c.get("thumb_pending") and c.get("youtube_id") and Path(c.get("thumbnail") or "").is_file()):
+                continue
+            try:
+                svc = svc or youtube.get_service(cfg)
+                youtube.push_thumbnail(svc, c["youtube_id"], Path(c["thumbnail"]))
+                c.pop("thumb_pending")
+                changed = True
+                log.info("🖼️ הטאמבנייל עלה עכשיו ליוטיוב: %s", c.get("title", ""))
+            except Exception as e:  # noqa: BLE001
+                c["thumb_pending"] = youtube.thumb_problem(e)
+                changed = True
+                if time.time() - _thumb_warned[0] > 12 * 3600:  # לא להציף – פעם בחצי יום
+                    _thumb_warned[0] = time.time()
+                    log.warning("🖼️ %s", c["thumb_pending"])
+                    telegram.notify("🖼️ " + c["thumb_pending"])
+                break
+        if changed:
+            with _manifest_lock:
+                cur = json.loads(m.read_text(encoding="utf-8"))
+                for old, new in zip(cur, data):
+                    if new.get("youtube_id") == old.get("youtube_id"):
+                        if "thumb_pending" in new:
+                            old["thumb_pending"] = new["thumb_pending"]
+                        else:
+                            old.pop("thumb_pending", None)
+                m.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def auto_upload_loop() -> None:
     """כל שעה: אם ההעלאה האוטומטית פועלת ויש מכסה – מעלה קליפים שנשארו (למשל כי נגמרה המכסה אתמול)."""
     time.sleep(120)
@@ -694,6 +740,10 @@ def auto_upload_loop() -> None:
                     upload_clips(m, cfg)
         except Exception as e:  # noqa: BLE001
             log.warning("העלאה אוטומטית: %s", e)
+        try:  # טאמבניילים שלא עלו ליוטיוב (למשל לפני שאימתו את הערוץ) – מנסים שוב
+            retry_thumbnails()
+        except Exception as e:  # noqa: BLE001
+            log.debug("retry thumbnails: %s", e)
         try:  # מוצאי שבת – סרטון "הרגעים הכי טובים של השבוע"
             if cfg.get("editing", {}).get("weekly_best_of", True) and weekly.due() and not service.processing:
                 weekly.build(cfg)

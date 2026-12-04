@@ -169,15 +169,43 @@ def upload(service, video: Path, title: str, description: str, tags: list[str],
              f" (יתפרסם אוטומטית ב-{when.strftime('%d/%m %H:%M')} – שעת שיא)" if when else "")
     if thumbnail and thumbnail.exists():
         try:
-            service.thumbnails().set(videoId=vid, media_body=MediaFileUpload(str(thumbnail))).execute()
-        except HttpError as e:
-            log.warning("העלאת טאמבנייל נכשלה (צריך ערוץ מאומת בטלפון): %s", e)
+            push_thumbnail(service, vid, thumbnail)
+        except Exception as e:  # noqa: BLE001
+            last_thumb_error[vid] = thumb_problem(e)
+            log.warning("🖼️ הטאמבנייל לא עלה ליוטיוב: %s (ננסה שוב אוטומטית)", last_thumb_error[vid])
     return vid
+
+
+last_thumb_error: dict[str, str] = {}
+
+
+def thumb_problem(e: Exception) -> str:
+    msg = str(e)
+    if "403" in msg or "forbidden" in msg.lower() or "permission" in msg.lower():
+        return ("יוטיוב לא מאפשר טאמבנייל מותאם – צריך לאמת את הערוץ בטלפון (פעם אחת): "
+                "https://www.youtube.com/verify")
+    if "429" in msg or "uploadRateLimitExceeded" in msg:
+        return "יותר מדי טאמבניילים בזמן קצר – יוטיוב ביקש לחכות"
+    return msg[:150]
+
+
+def push_thumbnail(service, video_id: str, thumbnail: Path) -> None:
+    from googleapiclient.errors import HttpError
+    from googleapiclient.http import MediaFileUpload
+    for attempt in range(3):
+        try:
+            service.thumbnails().set(videoId=video_id, media_body=MediaFileUpload(
+                str(thumbnail), mimetype="image/jpeg")).execute()
+            last_thumb_error.pop(video_id, None)
+            return
+        except HttpError as e:
+            if e.resp.status in (500, 502, 503, 504) and attempt < 2:
+                time.sleep(3 * (attempt + 1))
+                continue
+            raise
 
 
 def set_thumbnail(cfg: dict, video_id: str, thumbnail: Path) -> None:
     """מחליף את הטאמבנייל של סרטון שכבר עלה ליוטיוב."""
-    from googleapiclient.http import MediaFileUpload
-    service = get_service(cfg)
-    service.thumbnails().set(videoId=video_id, media_body=MediaFileUpload(str(thumbnail))).execute()
+    push_thumbnail(get_service(cfg), video_id, thumbnail)
     log.info("🖼️ הטאמבנייל ביוטיוב עודכן (https://youtu.be/%s)", video_id)

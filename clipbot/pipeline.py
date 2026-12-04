@@ -234,6 +234,8 @@ def upload_one(manifest: Path, index: int, cfg: dict, service=None) -> str:
         quota.add()
         clips = json.loads(manifest.read_text(encoding="utf-8"))  # קוראים מחדש – אולי ערכו בינתיים
         clips[index]["youtube_id"] = vid
+        if vid in youtube.last_thumb_error and c["kind"] == "long":
+            clips[index]["thumb_pending"] = youtube.last_thumb_error.pop(vid)
         manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
         log.info("⬆️ הועלה ליוטיוב: %s", c["title"])
         telegram.notify(f"⬆️ עלה ליוטיוב: {c['title']}\nhttps://youtu.be/{vid}")
