@@ -123,6 +123,11 @@ class ClipService:
     def enqueue(self, folder: Path, urgent: bool = False) -> None:
         if folder.name in self.queued or folder.name in self.processing:
             return
+        try:  # קטעים של כמה שניות (מהפעלה מחדש/השהיה) – מסמנים מיד, בלי לחכות בתור
+            if not urgent and self._too_short(Path(folder)):
+                return
+        except OSError:
+            return
         with self._cv:
             self.queued.add(folder.name)
             (self._urgent if urgent else self._pending).append(Path(folder))
