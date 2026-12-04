@@ -683,11 +683,38 @@ def telegram_setup():
 _thumb_warned = [0.0]
 
 
+def resync_old_thumbnails() -> None:
+    """פעם אחת: מסמן את כל הסרטונים הארוכים שכבר עלו (30 יום) לשליחה מחדש של הטאמבנייל.
+    לפני התיקון, טאמבנייל שיוטיוב דחה (ערוץ לא מאומת / קובץ גדול) פשוט נשכח."""
+    flag = ROOT / "data" / "thumbs_resync_v1"
+    if flag.exists():
+        return
+    n = 0
+    for m in manifests():
+        if m.stat().st_mtime < time.time() - 30 * 86400:
+            continue
+        with _manifest_lock:
+            data = json.loads(m.read_text(encoding="utf-8"))
+            for c in data:
+                if c.get("youtube_id") and c.get("kind") == "long" and Path(c.get("thumbnail") or "").is_file():
+                    c["thumb_pending"] = "שליחה מחדש"
+                    n += 1
+            m.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    flag.parent.mkdir(exist_ok=True)
+    flag.write_text("1")
+    if n:
+        log.info("🖼️ שולח מחדש ליוטיוב את הטאמבניילים של %d סרטונים שכבר עלו", n)
+
+
 def retry_thumbnails() -> None:
     if not Path(cfg["youtube"]["token_file"]).exists():
         return
+    resync_old_thumbnails()
     svc = None
+    fails = 0
     for m in manifests():
+        if fails >= 3:   # יוטיוב דוחה הכול כרגע – ננסה שוב בעוד שעה
+            break
         if m.stat().st_mtime < time.time() - 30 * 86400:
             continue
         data = json.loads(m.read_text(encoding="utf-8"))
@@ -697,9 +724,14 @@ def retry_thumbnails() -> None:
                 continue
             try:
                 svc = svc or youtube.get_service(cfg)
-                youtube.push_thumbnail(svc, c["youtube_id"], Path(c["thumbnail"]))
+                th = Path(c["thumbnail"])
+                if th.stat().st_size > 1_900_000:   # טאמבנייל ישן מלפני שמירת הגודל
+                    from PIL import Image as _I
+                    thumbnail.save_jpeg(_I.open(th).convert("RGB"), th)
+                youtube.push_thumbnail(svc, c["youtube_id"], th)
                 c.pop("thumb_pending")
                 changed = True
+                fails = 0
                 log.info("🖼️ הטאמבנייל עלה עכשיו ליוטיוב: %s", c.get("title", ""))
             except Exception as e:  # noqa: BLE001
                 c["thumb_pending"] = youtube.thumb_problem(e)
@@ -708,7 +740,9 @@ def retry_thumbnails() -> None:
                     _thumb_warned[0] = time.time()
                     log.warning("🖼️ %s", c["thumb_pending"])
                     telegram.notify("🖼️ " + c["thumb_pending"])
-                break
+                fails += 1
+                if fails >= 3:
+                    break
         if changed:
             with _manifest_lock:
                 cur = json.loads(m.read_text(encoding="utf-8"))

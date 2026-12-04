@@ -1006,11 +1006,27 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
 
 
 def save_jpeg(img: Image.Image, out: Path) -> None:
-    """איכות מקסימלית – אבל יוטיוב לא מקבל טאמבנייל מעל 2MB, אז מורידים איכות רק אם צריך."""
-    for q, sub in ((95, 0), (92, 0), (90, 2), (85, 2), (78, 2)):
-        img.save(out, "JPEG", quality=q, subsampling=sub, optimize=True)
-        if out.stat().st_size < 1_900_000:
-            return
+    """איכות מקסימלית – אבל יוטיוב לא מקבל טאמבנייל מעל 2MB, אז מורידים איכות רק אם צריך.
+    בונים בזיכרון וכותבים בסוף – כדי שלעולם לא יישאר קובץ ריק/שבור."""
+    import io
+    img = img.convert("RGB")
+    data = b""
+    for im in (img, img.resize((1280, 720), Image.LANCZOS)):
+        for q, sub in ((95, 0), (92, 0), (90, 2), (85, 2), (78, 2)):
+            buf = io.BytesIO()
+            try:
+                im.save(buf, "JPEG", quality=q, subsampling=sub, optimize=True)
+            except OSError:   # Pillow נכשל ב-optimize על תמונות כבדות
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=q, subsampling=sub)
+            data = buf.getvalue()
+            if len(data) < 1_900_000:
+                break
+        if len(data) < 1_900_000:
+            break
+    tmp = Path(out).with_suffix(".tmp.jpg")
+    tmp.write_bytes(data)
+    tmp.replace(out)
 
 
 _THUMB_LOCK = __import__("threading").Lock()
