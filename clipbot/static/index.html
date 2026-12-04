@@ -500,6 +500,7 @@ function clipCard(c) {
     <div class="actions">
       ${c.youtube_id ? "" : `<button class="btn small primary" onclick="uploadClip('${esc(c.id)}')" ${c.upload_status === "uploading" ? "disabled" : ""}>⬆️ העלה ליוטיוב</button>`}
       <button class="btn small" onclick="editClip('${esc(c.id)}')">✏️ ערוך</button>
+      <button class="btn small" id="nt_${c.folder}_${c.index}" onclick="newThumb('${esc(c.id)}')" ${thumbBusy(c) ? "disabled" : ""}>${thumbBusy(c) ? "⏳ יוצר טאמבנייל..." : "🎨 טאמבנייל חדש עם AI"}</button>
       <a class="btn small" href="${c.video_url}" download>הורד</a>
       <button class="btn small danger" onclick="deleteClip('${esc(c.id)}')">מחק</button>
     </div></div>`;

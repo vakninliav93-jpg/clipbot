@@ -92,7 +92,9 @@ def read_manifest(folder: str) -> tuple[Path, list[dict]]:
 
 @app.get("/")
 def index():
-    return send_file(Path(__file__).parent / "static" / "index.html")
+    r = send_file(Path(__file__).parent / "static" / "index.html", max_age=0)
+    r.headers["Cache-Control"] = "no-store"   # אחרי עדכון – תמיד הדף החדש, לא עותק ישן מהדפדפן
+    return r
 
 
 @app.get("/media")
