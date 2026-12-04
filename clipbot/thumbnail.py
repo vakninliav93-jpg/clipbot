@@ -204,6 +204,37 @@ def _person_prior(size: tuple[int, int], face: tuple[float, float, float, float]
     return m.filter(ImageFilter.GaussianBlur(fw * 0.08))
 
 
+def _cam_frame(img: Image.Image, face: tuple) -> tuple[int, int, int]:
+    """מוצא את גבולות חלון המצלמה (קווים ישרים ארוכים משמאל/מימין/מתחת לסטרימר).
+    מה שמחוץ להם – צ'אט, טקסט, משחק – לא שייך לסטרימר. מחזיר (שמאל, ימין, תחתית)."""
+    import cv2
+    import numpy as np
+    W, H = img.size
+    fx, fy, fw, fh = face
+    cx = fx + fw / 2
+    g = cv2.cvtColor(np.array(img.convert("RGB")), cv2.COLOR_RGB2GRAY).astype("float32")
+    left, right, bottom = 0, W, H
+    y0, y1 = int(fy), H
+    if y1 - y0 > 40:
+        gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3))[y0:y1] > 60
+        frac = gx.mean(axis=0)
+        frac = np.maximum(frac, np.roll(frac, 1))   # קו יכול להיות ברוחב 2 פיקסלים
+        cols = np.where(frac > 0.55)[0]
+        lc = [c for c in cols if 3 < c < cx - fw * 1.0]
+        rc = [c for c in cols if cx + fw * 1.0 < c < W - 3]
+        left = int(max(lc)) if lc else 0
+        right = int(min(rc)) if rc else W
+    x0, x1 = left, right
+    ys = int(fy + fh * 2.2)
+    if x1 - x0 > 40 and ys < H - 3:
+        gy = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))[:, x0:x1] > 60
+        frac = gy.mean(axis=1)
+        frac = np.maximum(frac, np.roll(frac, 1))
+        rows = [r for r in np.where(frac > 0.6)[0] if ys < r < H - 3]
+        bottom = int(min(rows)) if rows else H
+    return left, right, bottom
+
+
 def _cutout_at(img: Image.Image, face: tuple[float, float, float, float]) -> Image.Image | None:
     """גוזר רק את האדם שהפנים שלו בתיבה face (אם יש עוד מישהו ליד – הוא לא נכנס)."""
     out = _remove_bg(img)
@@ -217,7 +248,17 @@ def _cutout_at(img: Image.Image, face: tuple[float, float, float, float]) -> Ima
         import cv2
         import numpy as np
         arr = (np.array(a) > 0).astype("uint8")
+        try:  # חותכים כל מה שמחוץ לחלון המצלמה
+            l, r, b = _cam_frame(img, face)
+            arr[:, :max(0, l + 4)] = 0
+            arr[:, min(img.width, r - 3):] = 0
+            arr[max(0, b - 3):, :] = 0
+        except Exception:  # noqa: BLE001
+            pass
         arr = cv2.morphologyEx(arr, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))  # סוגר חורים
+        full = arr.copy()
+        k = max(9, int(face[2] * 0.22)) | 1   # "פותחים" גשרים דקים (טקסט שנוגע בגוף)
+        arr = cv2.morphologyEx(arr, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
         n, labels, stats, cents = cv2.connectedComponentsWithStats(arr)
         fx = int(min(max(face[0] + face[2] / 2, 0), img.width - 1))
         fy = int(min(max(face[1] + face[3] / 2, 0), img.height - 1))
@@ -226,7 +267,10 @@ def _cutout_at(img: Image.Image, face: tuple[float, float, float, float]) -> Ima
             keep = min(((cents[i][0] - fx) ** 2 + (cents[i][1] - fy) ** 2, i) for i in range(1, n))[1]
         if keep == 0:
             return None
-        a = Image.fromarray(np.where(labels == keep, 255, 0).astype("uint8"))
+        body = (labels == keep).astype("uint8")
+        # מחזירים את הקצוות העדינים (שיער, אצבעות) – אבל רק צמוד לגוף שנשאר
+        body = cv2.dilate(body, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k + 4, k + 4))) & full
+        a = Image.fromarray((body * 255).astype("uint8"))
     except Exception:  # noqa: BLE001
         pass
     out.putalpha(a.filter(ImageFilter.GaussianBlur(1.2)))
