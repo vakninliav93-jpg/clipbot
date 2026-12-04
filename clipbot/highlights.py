@@ -464,6 +464,46 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
     return validate(pick_heuristic(hype, streamer, cfg), total, cfg, segments)
 
 
+CHAPTER_SCHEMA = {
+    "type": "object",
+    "properties": {"chapters": {"type": "array", "items": {
+        "type": "object", "properties": {"sec": {"type": "number"}, "title": {"type": "string"}},
+        "required": ["sec", "title"], "additionalProperties": False}}},
+    "required": ["chapters"], "additionalProperties": False,
+}
+
+
+def make_chapters(c: dict, segments: list[dict], cfg: dict, offset: float = 0.0) -> str:
+    """פרקים לתיאור ביוטיוב (00:00 פתיח, 01:12 ...). יוטיוב מציג אותם על פס הזמן ואוהב את זה."""
+    a, b = c["start_sec"], c["end_sec"]
+    if c["kind"] != "long" or b - a < 180:
+        return ""
+    lines = [f"[{int(s['start'] - a)}s] {s['text']}" for s in segments if a <= s["start"] < b]
+    if len(lines) < 10:
+        return ""
+    text = "\n".join(lines)
+    if len(text) > 30000:
+        text = text[:30000]
+    data = _ask(cfg, "אתה עורך יוטיוב. חלק את הסרטון לפרקים לפי הנושאים שבו.",
+                [{"type": "text", "text":
+                  f"סרטון: \"{c['title']}\" ({int(b - a)} שניות). בחר 3–7 פרקים: sec = שנייה שבה הנושא מתחיל "
+                  "(הראשון ב-0), title = כותרת קצרה ומסקרנת בעברית (2–5 מילים). כל פרק לפחות 30 שניות.\n\n"
+                  + text}], CHAPTER_SCHEMA, effort="low", max_tokens=4000)
+    ch = sorted((max(0.0, float(x["sec"])), x["title"].strip()) for x in data["chapters"] if x["title"].strip())
+    out: list[tuple[float, str]] = [(0.0, "פתיח")] if offset >= 3 else []
+    for t, title in ch:
+        t = 0.0 if not out and t < 10 else t + offset
+        if not out or t - out[-1][0] >= 10:
+            out.append((t, title))
+    if len(out) < 3 or out[0][0] != 0:
+        return ""
+
+    def ts(t):
+        t = int(t)
+        return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60:02d}:{t % 60:02d}"
+    return "\n".join(f"{ts(t)} {title}" for t, title in out)
+
+
 def _snap_teaser(moments: list[dict], c: dict, segments: list[dict]) -> list[list[float]]:
     """רגעי התקציר: בתוך הקליף, 2.5–6 שניות כל אחד, מתחילים ונגמרים במשפט שלם."""
     if c["kind"] != "long":

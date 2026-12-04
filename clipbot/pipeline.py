@@ -134,6 +134,13 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
             c["video_sec"] = round(media.duration(mp4))
         except Exception:  # noqa: BLE001
             pass
+        if c["kind"] == "long" and not c.get("chapters"):
+            try:  # פרקים בתיאור (00:00 פתיח, 01:30 ...)
+                off = intro.pre_roll(c.get("video_sec", 0), c["start_sec"], c["end_sec"], cfg) \
+                    if c.get("video_sec") else 0.0
+                c["chapters"] = highlights.make_chapters(c, segments, cfg, off)
+            except Exception as e:  # noqa: BLE001
+                log.debug("פרקים: %s", e)
         t0 = time.time()
         try:
             c.update(thumbnail.make_thumbnail(video, c["start_sec"], c["end_sec"], c["thumbnail_text"],
@@ -198,11 +205,12 @@ def upload_one(manifest: Path, index: int, cfg: dict, service=None) -> str:
         service = service or youtube.get_service(cfg)
         slug = c.get("slug") or manifest.parent.name.rsplit("_", 2)[0]
         credit = cfg["youtube"].get("credit_line", "").format(slug=slug)
-        desc = f"{c['description']}\n\n{credit}\n\n" + " ".join(
+        chapters = f"\n\n{c['chapters']}" if c.get("chapters") else ""
+        desc = f"{c['description']}{chapters}\n\n{credit}\n\n" + " ".join(
             "#" + t.replace(" ", "") for t in c.get("tags", [])[:5])
         thumb = Path(c.get("thumbnail") or "")
         vid = youtube.upload(service, Path(c["file"]), _yt_title(c), desc, c.get("tags", []),
-                             thumb if thumb.is_file() else None, cfg)
+                             thumb if thumb.is_file() else None, cfg, kind=c["kind"])
         quota.add()
         clips = json.loads(manifest.read_text(encoding="utf-8"))  # קוראים מחדש – אולי ערכו בינתיים
         clips[index]["youtube_id"] = vid

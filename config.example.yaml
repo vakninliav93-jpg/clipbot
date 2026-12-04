@@ -66,6 +66,7 @@ youtube:
   privacy: "private"            # private / unlisted / public  (מומלץ להתחיל ב-private ולבדוק)
   category_id: "20"             # 20 = Gaming, 22 = People & Blogs
   max_uploads_per_day: 6        # מכסת ה-API ברירת מחדל ≈ 6 העלאות ביום
+  schedule: true                # בסרטונים ציבוריים: מתזמן פרסום לשעות שיא בישראל (12–22)
   credit_line: "כל הזכויות לסטרימר. הלייב המלא: https://kick.com/{slug}"
 
 updates:

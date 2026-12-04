@@ -290,6 +290,12 @@ def _cam_side(work: Path | None) -> str:
     return "right"
 
 
+def pre_roll(video_sec: float, start: float, end: float, cfg: dict) -> float:
+    """כמה שניות לפני תחילת הקליף עצמו (תקציר + לוגו) – בשביל הפרקים בתיאור."""
+    outro = 4.0 if settings(cfg)["outro"] and channel_logo(cfg) is not None else 0.0
+    return max(0.0, video_sec - (end - start) - outro)
+
+
 def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: dict,
                         hype: list[float] | None, streamer: str, title: str,
                         work: Path | None = None, teaser: list | None = None) -> bool:

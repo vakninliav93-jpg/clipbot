@@ -83,12 +83,55 @@ class DailyQuota:
             self.path.write_text(json.dumps(data))
 
 
+# ---------- תזמון פרסום לשעות שהכי הרבה ישראלים צופים ----------
+
+SLOTS = {"short": [12, 15, 17, 19, 21, 22], "long": [16, 18, 20]}   # שעון ישראל
+SCHEDULE_FILE = Path(__file__).resolve().parent.parent / "data" / "schedule.json"
+_sched_lock = threading.Lock()
+
+
+def _il_tz():
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo("Asia/Jerusalem")
+    except Exception:  # noqa: BLE001
+        return timezone(timedelta(hours=2))
+
+
+def next_slot(kind: str, now: datetime | None = None) -> datetime | None:
+    """הזמן הפנוי הבא לפרסום (שעה עגולה בשעות השיא, לא שני סרטונים מאותו סוג באותה שעה).
+    None = לפרסם עכשיו (יש שעת שיא ממש עכשיו, או שהתור מלא ליותר מיממה)."""
+    tz = _il_tz()
+    now = (now or datetime.now(timezone.utc)).astimezone(tz)
+    with _sched_lock:
+        try:
+            used = json.loads(SCHEDULE_FILE.read_text())
+        except (OSError, ValueError):
+            used = []
+        used = [u for u in used if u >= (now - timedelta(days=2)).isoformat()]
+        taken = {u for u in used}
+        hours = SLOTS.get(kind, SLOTS["short"])
+        for day in range(2):
+            d = (now + timedelta(days=day)).date()
+            for h in hours:
+                slot = datetime(d.year, d.month, d.day, h, 0, tzinfo=tz)
+                if slot < now - timedelta(minutes=30) or slot.isoformat() in taken:
+                    continue
+                if slot - now > timedelta(hours=26):
+                    return None
+                used.append(slot.isoformat())
+                SCHEDULE_FILE.parent.mkdir(exist_ok=True)
+                SCHEDULE_FILE.write_text(json.dumps(sorted(used)))
+                return None if slot - now < timedelta(minutes=20) else slot
+    return None
+
+
 def _clean(text: str) -> str:
     return text.replace("<", "").replace(">", "")
 
 
 def upload(service, video: Path, title: str, description: str, tags: list[str],
-           thumbnail: Path | None, cfg: dict) -> str:
+           thumbnail: Path | None, cfg: dict, kind: str = "short") -> str:
     from googleapiclient.errors import HttpError
     from googleapiclient.http import MediaFileUpload
 
@@ -100,6 +143,12 @@ def upload(service, video: Path, title: str, description: str, tags: list[str],
         "status": {"privacyStatus": ycfg.get("privacy", "private"),
                    "selfDeclaredMadeForKids": False},
     }
+    when = None
+    if body["status"]["privacyStatus"] == "public" and ycfg.get("schedule", True):
+        when = next_slot(kind)
+        if when:  # עולה עכשיו כפרטי ויוטיוב מפרסם אותו לבד בשעת השיא
+            body["status"]["privacyStatus"] = "private"
+            body["status"]["publishAt"] = when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     media = MediaFileUpload(str(video), chunksize=8 * 1024 * 1024, resumable=True,
                             mimetype="video/mp4")
     req = service.videos().insert(part="snippet,status", body=body, media_body=media)
@@ -116,7 +165,8 @@ def upload(service, video: Path, title: str, description: str, tags: list[str],
                 continue
             raise
     vid = resp["id"]
-    log.info("✅ הועלה: https://youtu.be/%s", vid)
+    log.info("✅ הועלה: https://youtu.be/%s%s", vid,
+             f" (יתפרסם אוטומטית ב-{when.strftime('%d/%m %H:%M')} – שעת שיא)" if when else "")
     if thumbnail and thumbnail.exists():
         try:
             service.thumbnails().set(videoId=vid, media_body=MediaFileUpload(str(thumbnail))).execute()
