@@ -18,7 +18,7 @@ from flask import Flask, abort, jsonify, request, send_file
 ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 
-from . import branding, intro, learning, progress, telegram, thumbnail, updater, youtube
+from . import branding, intro, learning, progress, telegram, thumbnail, updater, weekly, youtube
 from . import media as media_mod  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
 from .pipeline import clear_resume, pending_uploads, set_decision, upload_clips, upload_one  # noqa: E402
@@ -693,6 +693,11 @@ def auto_upload_loop() -> None:
                     upload_clips(m, cfg)
         except Exception as e:  # noqa: BLE001
             log.warning("העלאה אוטומטית: %s", e)
+        try:  # מוצאי שבת – סרטון "הרגעים הכי טובים של השבוע"
+            if cfg.get("editing", {}).get("weekly_best_of", True) and weekly.due() and not service.processing:
+                weekly.build(cfg)
+        except Exception as e:  # noqa: BLE001
+            log.warning("סרטון השבוע: %s", e)
         try:  # כל 6 שעות – לומדים מהצפיות בערוץ
             if Path(cfg["youtube"]["token_file"]).exists() and \
                     time.time() - max((v.get("checked", 0) for v in learning.load().values()), default=0) > 6 * 3600:
