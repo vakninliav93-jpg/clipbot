@@ -82,8 +82,10 @@ AI_SCHEMA = {
         "color": {"type": "string", "enum": list(PALETTES)},
         "scene": {"type": "string"},
         "design": {"type": "string"},
+        "alt_text_top": {"type": "string"},
+        "alt_text_main": {"type": "string"},
     },
-    "required": ["best_frame", "text_top", "text_main", "color", "scene", "design"],
+    "required": ["best_frame", "text_top", "text_main", "color", "scene", "design", "alt_text_top", "alt_text_main"],
     "additionalProperties": False,
 }
 
@@ -102,6 +104,7 @@ AI_PROMPT = """אתה מעצב טאמבניילים ליוטיוב לערוץ ק
    הוא יקבל את התמונה של הסטרימר שבחרת (ואת המסך מהלייב). תאר: איזו הבעה מוגזמת (הלם/צחוק/צעקה) –
    נאמנה למה שבאמת קורה, מה מופיע מסביב שמספר את הסיפור של הקליף (חפצים, מכונית, כסף, דמות מהמשחק,
    חץ/עיגול אדום על משהו חשוב), רקע ותאורה. 2–4 משפטים, ממוקד וחזק. בלי טקסט ובלי אותיות בתמונה.
+6. alt_text_top / alt_text_main – טקסט חלופי שונה לגמרי (זווית אחרת, באותו סגנון) – ננסה את שניהם ונבחר.
 3. בחר צבע שמתאים לאווירה: green (כללי/Kick), red (דרמה/כעס/הלם), yellow (מצחיק),
    blue (רגוע/מידע), purple (מסתורי/משחק), orange (התרגשות)."""
 
@@ -713,6 +716,64 @@ def _generated_bg(scene: str, cfg: dict) -> Image.Image | None:
         return None
 
 
+JUDGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "best": {"type": "integer"},
+        "match": {"type": "integer"},
+        "reason": {"type": "string"},
+    },
+    "required": ["best", "match", "reason"],
+    "additionalProperties": False,
+}
+
+JUDGE_PROMPT = """אתה עורך ראשי של ערוץ קליפים גדול ביוטיוב. מצורפות {n} אפשרויות טאמבנייל (0 עד {last})
+לסרטון "{title}".
+מה באמת קורה בסרטון: {about}
+
+בחר את האפשרות הכי טובה, לפי הסדר הזה:
+1. מתאים לסרטון – הטקסט וההבעה מתארים את מה שבאמת קורה, לא מבטיח משהו שלא יהיה (קליקבייט שקרי = אנשים
+   יוצאים מהר ויוטיוב מפסיק להמליץ).
+2. בולט בגודל קטן (כמו בטלפון): פנים גדולות עם רגש חזק, טקסט קריא, ניגודיות, לא עמוס.
+3. מסקרן – גורם לרצות ללחוץ ולגלות מה קרה.
+תפסול אפשרות עם פנים חתוכות לא טוב, מטושטשת, עיניים עצומות, או טקסט שלא מתאים.
+match – כמה הנבחרת מתאימה לסרטון (1–10). reason – משפט קצר בעברית למה בחרת."""
+
+
+def _judge(cands: list, title: str, about: str, cfg: dict) -> int:
+    """Claude בוחר את הטאמבנייל הכי טוב מבין האפשרויות – גם לפי כמה הוא מושך וגם כמה הוא מתאים לסרטון."""
+    if len(cands) < 2 or not os.environ.get("ANTHROPIC_API_KEY"):
+        return 0
+    try:
+        import anthropic
+        content = []
+        for i, c in enumerate(cands):
+            im = c["img"].copy()
+            im.thumbnail((640, 360))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=85)
+            content.append({"type": "text", "text": f"אפשרות {i} ({c['what']}):"})
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                        "data": base64.b64encode(buf.getvalue()).decode()}})
+        content.append({"type": "text", "text": JUDGE_PROMPT.format(n=len(cands), last=len(cands) - 1,
+                                                                    title=title, about=about or title)})
+        resp = anthropic.Anthropic().beta.messages.create(
+            model=cfg.get("highlights", {}).get("claude_model", "claude-opus-5-5"),
+            max_tokens=3000, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+            thinking={"type": "adaptive"},
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
+            messages=[{"role": "user", "content": content}])
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            return 0
+        d = json.loads(next(b.text for b in resp.content if b.type == "text"))
+        best = d["best"] if 0 <= d["best"] < len(cands) else 0
+        log.info("🏆 בחרתי טאמבנייל %d מתוך %d (התאמה לסרטון %s/10): %s", best + 1, len(cands), d["match"], d["reason"])
+        return best
+    except Exception as e:  # noqa: BLE001
+        log.warning("בחירת הטאמבנייל הכי טוב נכשלה (%s) – לוקח את הראשון", e)
+        return 0
+
+
 def _ai_full_bg(person_shot: Image.Image, screen: Image.Image | None, design: str, cfg: dict) -> Image.Image | None:
     """כמו OpusClip וכלי הטאמבניילים של היוטיוברים: מודל תמונות מצייר את כל הטאמבנייל מחדש
     עם הפנים האמיתיות של הסטרימר (לפי התמונה שלו) לפי עיצוב ש-Claude כתב. הטקסט העברי מתווסף אחר כך."""
@@ -972,6 +1033,7 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
         ranked_frames = sorted(frames, key=_score, reverse=True)[:6]
         bg_frame = Image.open(ranked_frames[0]).convert("RGB")
         bg_frame.load()
+        screens = [Image.open(p).convert("RGB") for p in ranked_frames[:3]]
 
         shots: list[tuple] = []  # (תמונה, מרכז הפנים או None)
         if ref is not None:
@@ -1006,27 +1068,12 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
             shot, focus = None, None
 
     final_text = ai["text"] if ai else text
+    alt_text = ""
     if ai:
+        alt_text = " ".join(x for x in (ai.get("alt_text_top", "").strip(), ai.get("alt_text_main", "").strip()) if x)
         palette = PALETTES[ai["color"]]
     else:
         palette = (tcfg.get("accent_color", "#53FC18"),) + PALETTES["green"][1:]
-
-    person = None
-    try:  # שום תקלה בגזירה לא משאירה קליף בלי טאמבנייל
-        if shot is not None:
-            big = _enhance_small(shot)
-            if focus is not None:
-                k = big.height / shot.height
-                person = _cutout_at(big, tuple(v * k for v in focus))
-            else:
-                person = _cutout(big)
-        if person is not None:
-            person = _frame_person(person)
-            if use_ai:
-                person = _ai_clean(person, cfg)
-    except Exception as e:  # noqa: BLE001
-        log.warning("גזירת הסטרימר נכשלה (%s) – טאמבנייל בלי גזירה", e)
-        person = None
     pro = tcfg.get("style", "pro") == "pro"
     if pro and not ai:
         palette = PALETTES["yellow"]
@@ -1036,33 +1083,70 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
         logo = channel_logo(cfg)
     except Exception:  # noqa: BLE001
         pass
-    full = None
+    cam = None
+    try:
+        cam = (faces.find_cam(video, work) or {}).get("box") if work else None
+    except Exception:  # noqa: BLE001
+        pass
+
+    def person_of(sh, fc):
+        try:  # שום תקלה בגזירה לא משאירה קליף בלי טאמבנייל
+            big = _enhance_small(sh)
+            if fc is not None:
+                k = big.height / sh.height
+                pp = _cutout_at(big, tuple(v * k for v in fc))
+            else:
+                pp = _cutout(big)
+            if pp is None:
+                return None
+            pp = _frame_person(pp)
+            return _ai_clean(pp, cfg) if use_ai else pp
+        except Exception as e:  # noqa: BLE001
+            log.warning("גזירת הסטרימר נכשלה (%s) – טאמבנייל בלי גזירה", e)
+            return None
+
+    person = person_of(shot, focus) if shot is not None else None
+
+    cands: list[dict] = []   # כל האפשרויות – בחינם (חוץ מהציור ב-AI אם יש מפתח)
+
+    def add(img, style, txt, what):
+        cands.append({"img": img, "style": style, "text": txt, "what": what})
+
     if pro and ai and shot is not None and paid_ai:
         full = _ai_full_bg(shot, bg_frame if person is not None else None, ai.get("design", ""), cfg)
-    if full is not None:
-        img = _pro_finish(full, final_text, cfg, palette, badge, logo)
-        style = "full_ai"
-    elif person is not None and pro:
-        cam = None
-        try:
-            cam = (faces.find_cam(video, work) or {}).get("box") if work else None
-        except Exception:  # noqa: BLE001
-            pass
-        gen = _generated_bg(ai.get("scene", "") if ai and paid_ai else "", cfg)
-        if gen is not None:
-            bg_frame, cam = gen, None
-        img = _style_pro(bg_frame, person, final_text, cfg, palette, badge, cam=cam, logo=logo)
-        style = "pro"
+        if full is not None:
+            add(_pro_finish(full, final_text, cfg, palette, badge, logo), "full_ai", final_text, "מצויר ב-AI")
+    gen = _generated_bg(ai.get("scene", "") if ai and paid_ai else "", cfg) if pro else None
+    if person is not None and pro:
+        bgs = (gen, None) if gen is not None else (bg_frame, cam)
+        add(_style_pro(bgs[0], person, final_text, cfg, palette, badge, cam=bgs[1], logo=logo),
+            "pro", final_text, "פרצוף + מה שהיה על המסך")
+        many = tcfg.get("candidates", True) and use_ai and paid_ai
+        if many and alt_text and alt_text != final_text:   # אותה תמונה, טקסט אחר
+            add(_style_pro(bgs[0], person, alt_text, cfg, palette, badge, cam=bgs[1], logo=logo),
+                "pro", alt_text, "פרצוף + טקסט חלופי")
+        if many and len(shots) > 1:    # תמונה אחרת של הסטרימר (הבעה אחרת)
+            j = next((k for k in range(len(shots)) if shots[k][0] is not shot), None)
+            p2 = person_of(*shots[j]) if j is not None else None
+            if p2 is not None:
+                bg2 = screens[1] if len(screens) > 1 else bg_frame
+                add(_style_pro(bg2, p2, final_text, cfg, PALETTES.get("yellow", palette), badge, cam=cam, logo=logo),
+                    "pro", final_text, "הבעה אחרת של הסטרימר")
+        if many:    # בלי פרצוף – רק מה שקרה על המסך (טוב כשהמסך הוא הסיפור: כתבה, משחק)
+            add(_style_scene(bg_frame, alt_text or final_text, cfg, palette, badge, logo),
+                "scene", alt_text or final_text, "רק המסך מהלייב")
     elif person is not None:
-        img = _style_ai(bg_frame, person, final_text, cfg, palette, badge)
-        style = "ai"
+        add(_style_ai(bg_frame, person, final_text, cfg, palette, badge), "ai", final_text, "פרצוף")
     elif pro:
-        gen = _generated_bg(ai.get("scene", "") if ai and paid_ai else "", cfg)
-        img = _style_scene(gen if gen is not None else bg_frame, final_text, cfg, palette, badge, logo)
-        style = "scene"
+        add(_style_scene(gen if gen is not None else bg_frame, final_text, cfg, palette, badge, logo),
+            "scene", final_text, "המסך מהלייב")
+        if use_ai and paid_ai and alt_text and alt_text != final_text and len(screens) > 1:
+            add(_style_scene(screens[1], alt_text, cfg, palette, badge, logo), "scene", alt_text, "רגע אחר + טקסט חלופי")
     else:
-        img = _style_classic(bg_frame, final_text, cfg, palette[0], badge)
-        style = "classic"
+        add(_style_classic(bg_frame, final_text, cfg, palette[0], badge), "classic", final_text, "רגיל")
+
+    best = cands[_judge(cands, title or text, about, cfg)] if len(cands) > 1 else cands[0]
+    img, style, final_text = best["img"], best["style"], best["text"]
     save_jpeg(img, out)
     return {"thumbnail_text": final_text, "thumb_style": style, "thumb_ai": bool(ai)}
 
