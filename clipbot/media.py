@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
 from pathlib import Path
 
 
@@ -81,9 +82,12 @@ def _nvenc_ok() -> bool:
     return _NVENC
 
 
+cpu_only = threading.local()   # cpu_only.on = True → לקודד במעבד (כשכרטיס המסך עסוק/נכשל)
+
+
 def video_encoder(quality: int = 20, fast: bool = False) -> list[str]:
     """ארגומנטים לקידוד: כרטיס המסך אם אפשר, אחרת המעבד. quality: נמוך = איכות גבוהה."""
-    if _nvenc_ok():
+    if _nvenc_ok() and not getattr(cpu_only, "on", False):
         return [*_NVENC_ARGS, "-cq", str(quality + 1)]
     return ["-c:v", "libx264", "-preset", "veryfast" if fast else "fast", "-crf", str(quality),
             "-pix_fmt", "yuv420p"]

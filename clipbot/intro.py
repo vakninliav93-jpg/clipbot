@@ -299,20 +299,47 @@ def pre_roll(video_sec: float, start: float, end: float, cfg: dict) -> float:
 def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: dict,
                         hype: list[float] | None, streamer: str, title: str,
                         work: Path | None = None, teaser: list | None = None) -> bool:
-    """מחזיר True אם הצליח. אם משהו נכשל – מחזיר False וחותכים רגיל."""
+    """מחזיר True אם הצליח. אם משהו נכשל – מנסה שוב בדרכים בטוחות יותר (במעבד, בלי רגע בעייתי),
+    כדי שסרטון ארוך לעולם לא ייצא בלי פתיח וסיום רק בגלל תקלה אחת."""
     st = settings(cfg)
-    from .media import has_audio
+    from .media import cpu_only, duration, has_audio
     if not has_audio(video):  # בלי סאונד הפתיח לא מתחבר – חותכים רגיל
+        log.warning("🎬 אין סאונד בהקלטה – הסרטון יוצא בלי פתיח/סיום")
         return False
-    logo = channel_logo(cfg)
-    accent = _accent(logo)
+    try:
+        vlen = duration(video)
+    except Exception:  # noqa: BLE001
+        vlen = end
+    end = min(end, vlen)
     # התקציר: הרגעים ש-Claude בחר (משפטים שלמים, 2.5–6 שנ'), ואם אין – הכי רועשים לפי הצ'אט/קול
     moments: list[tuple[float, float]] = []
     if st["teaser"]:
-        moments = [(float(a), float(b) - float(a)) for a, b in (teaser or [])
-                   if start <= float(a) and float(b) - float(a) >= 2]
+        moments = [(float(a), min(float(b), end) - float(a)) for a, b in (teaser or [])
+                   if start - 1 <= float(a) and min(float(b), end) - float(a) >= 2]
+        moments = [(max(a, 0.0), min(ln, 7.0)) for a, ln in moments]
         if not moments:
-            moments = [(m, 3.5) for m in teaser_moments(hype or [], start, end, length=3.5, gap=25)]
+            moments = [(m, 3.5) for m in teaser_moments(hype or [], start, end, length=3.5, gap=25)
+                       if m + 3.5 <= end]
+    tries = [(moments, False), (moments, True), ([], True)] if moments else [([], False), ([], True)]
+    for i, (mm, cpu) in enumerate(tries):
+        cpu_only.on = cpu
+        try:
+            if _render_long(video, start, end, out, cfg, st, mm, streamer, title, work):
+                if i:
+                    log.info("🎬 הפתיח הצליח בניסיון %d (%s)", i + 1, "במעבד" + ("" if mm else ", בלי תקציר"))
+                return True
+        except Exception as e:  # noqa: BLE001
+            log.warning("🎬 בניית הפתיח נכשלה (%s)%s", e, " – מנסה שוב" if i + 1 < len(tries) else "")
+        finally:
+            cpu_only.on = False
+    log.warning("🎬 לא הצלחתי להוסיף פתיח/סיום – הסרטון יוצא רגיל")
+    return False
+
+
+def _render_long(video: Path, start: float, end: float, out: Path, cfg: dict, st: dict,
+                 moments: list, streamer: str, title: str, work: Path | None) -> bool:
+    logo = channel_logo(cfg)
+    accent = _accent(logo)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         intro_mp4 = None
@@ -389,8 +416,7 @@ def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: d
                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
-            log.warning("הפתיח נכשל (%s) – חותך בלי פתיח", (r.stderr or "")[-300:])
-            return False
+            raise RuntimeError((r.stderr or "ffmpeg").strip()[-300:])
     log.info("🎬 נוסף פתיח: תקציר של %d רגעים%s%s%s", len(moments),
              ", לוגו" if intro_mp4 else "", ", תנו לייק" if vlabel != "mv0" else "",
              ", סיום עם לוגו" if outro_mp4 else "")
