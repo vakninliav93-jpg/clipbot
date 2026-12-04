@@ -32,7 +32,7 @@ class ClipService:
         self.processing: set[str] = set()   # תיקיות שמעובדות עכשיו
         self.queued: set[str] = set()       # תיקיות שמחכות לעיבוד
         self.procs: dict = {}               # slug -> תהליך ההקלטה
-        self.paused: dict[str, float] = {}  # slug -> עד מתי מושהה (inf = עד שממשיכים ידנית)
+        self.paused: dict[str, float] = self._load_paused()  # slug -> עד מתי מושהה (inf = עד שממשיכים ידנית)
         self._pending: list[Path] = []       # תור עיבוד הוגן (ראה _next)
         self._urgent: list[Path] = []        # מה שהמשתמש ביקש ידנית – קודם
         self._last_done: dict[str, float] = {}
@@ -67,6 +67,7 @@ class ClipService:
             return False
         if time.time() >= until:
             self.paused.pop(slug, None)
+            self._save_paused()
             log.info("▶️ ההשהיה של %s הסתיימה", slug)
             return False
         return True
@@ -104,10 +105,28 @@ class ClipService:
         finally:
             self._set(slug, state="idle", live=False)
 
-    # ---------- השהיה ----------
+    # ---------- השהיה (נשמרת בקובץ – כדי שלא תישכח אחרי עדכון/הפעלה מחדש) ----------
+    _PAUSED_FILE = Path(__file__).resolve().parent.parent / "data" / "paused.json"
+
+    def _load_paused(self) -> dict[str, float]:
+        try:
+            raw = json.loads(self._PAUSED_FILE.read_text())
+            return {k: (float("inf") if v is None else float(v)) for k, v in raw.items()}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_paused(self) -> None:
+        try:
+            self._PAUSED_FILE.parent.mkdir(exist_ok=True)
+            self._PAUSED_FILE.write_text(json.dumps(
+                {k: (None if v == float("inf") else v) for k, v in self.paused.items()}))
+        except OSError:
+            pass
+
     def pause(self, slug: str, hours: float) -> None:
         """עוצר את ההקלטה של הסטרימר ולא מקליט אותו עד שהזמן עובר (0 = עד שממשיכים ידנית)."""
         self.paused[slug] = time.time() + hours * 3600 if hours > 0 else float("inf")
+        self._save_paused()
         proc = self.procs.get(slug)
         if proc and proc.poll() is None:
             proc.terminate()
@@ -116,6 +135,7 @@ class ClipService:
 
     def resume(self, slug: str) -> None:
         self.paused.pop(slug, None)
+        self._save_paused()
         log.info("▶️ %s חזר למעקב", slug)
         threading.Thread(target=self.check_all, daemon=True).start()
 
