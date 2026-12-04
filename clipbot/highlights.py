@@ -140,6 +140,11 @@ SYSTEM_PROMPT = """אתה עורך וידאו מנוסה של ערוץ קליפ�
 המטרה: לבחור את הקטעים שהכי סביר שיקבלו צפיות ביוטיוב.
 - סרטונים ארוכים (kind=long): נושא שלם ועצמאי – משחק חדש שהוא מנסה, סיפור, ויכוח, דיון על נושא חם, אתגר. צריך התחלה ברורה וסוף טבעי (לא באמצע משפט).
 - שורטס (kind=short): רגע אחד חזק – בדיחה, תגובה מטורפת, פאנץ', רגע מביך, ניצחון/הפסד דרמטי. חייב לעבוד בלי הקשר ולהתחיל ישר באקשן.
+- **הכי חשוב – לא לחתוך באמצע:** end_sec חייב להיות רק אחרי שהרגע נגמר לגמרי –
+  הסטרימר סיים את המשפט/הסיפור/הוויכוח, והתגובה נרגעה. אם הוא צופה בסרטון, כתבה או קליפ ומגיב –
+  הקליף נגמר רק כשהסרטון/הכתבה נגמרו והוא סיים להגיב עליהם. אם המשחק/הסיבוב/האתגר עוד ממשיך – ממשיכים
+  עד הסוף שלו. עדיף לסיים כמה שניות מאוחר מדי מאשר שנייה אחת מוקדם מדי.
+- start_sec: כמה שניות לפני שהרגע מתחיל, כדי שהצופה יבין מה קורה (בשורטס – ממש לפני האקשן).
 - העדף קטעים עם הייפ גבוה, אבל גם נושאים מעניינים עם הייפ נמוך יכולים להיות טובים לסרטון ארוך.
 - אל תבחר: המתנות, "אני כבר חוזר", קריאת דונציות שגרתית, פרסומות, קטעים חופפים.
 - זה יכול להיות סאבתון 24/7: אם הסטרימר ישן, AFK או שיש רק מוזיקה/שקט – אל תבחר מהקטעים האלה.
@@ -220,17 +225,59 @@ def pick_heuristic(hype: list[float], streamer: str, cfg: dict) -> list[dict]:
     return clips
 
 
-def validate(clips: list[dict], total: float, cfg: dict) -> list[dict]:
+def _pauses(segments: list[dict], gap: float = 0.7) -> list[float]:
+    """רגעים שבהם הדיבור נעצר (סוף משפט / הפסקה) – נקודות טובות לסיים בהן קליף."""
+    words = [w for s in segments for w in (s.get("words") or [])] or [
+        {"start": s["start"], "end": s["end"]} for s in segments]
+    out = []
+    for w, nxt in zip(words, words[1:]):
+        if nxt["start"] - w["end"] >= gap:
+            out.append(float(w["end"]))
+    if words:
+        out.append(float(words[-1]["end"]))
+    return out
+
+
+def _speech_starts(segments: list[dict]) -> list[float]:
+    return [float(s["start"]) for s in segments]
+
+
+def _snap(c: dict, segments: list[dict], total: float, lo: float, hi: float, hard: float) -> tuple:
+    """מזיז את ההתחלה לתחילת משפט, ואת הסוף לסוף משפט/הפסקה – אף פעם לא באמצע מילה.
+    אם צריך לקצר – מקצרים לסוף המשפט האחרון שנכנס, לא חותכים באמצע."""
+    a, b = max(0.0, float(c["start_sec"])), min(total, float(c["end_sec"]))
+    if not segments:
+        return a, min(b, a + hard)
+    # התחלה: תחילת המשפט שבו הנקודה נמצאת (או שמתחיל ממש אחריה)
+    starts = [s for s in _speech_starts(segments) if s <= a + 1.5]
+    if starts and a - starts[-1] < 8:
+        a = max(0.0, starts[-1] - 0.3)
+    pauses = _pauses(segments)
+    window = 12 if c["kind"] == "short" else 90
+    after = [p for p in pauses if b - 0.5 <= p <= b + window and p - a <= hard]
+    if after:
+        b = after[0]
+    else:  # אין הפסקה קרובה אחרי – לוקחים את סוף המשפט האחרון לפני
+        before = [p for p in pauses if a + lo <= p <= min(b, a + hard)]
+        b = before[-1] if before else min(b, a + hard)
+    if b - a > hard:
+        fit = [p for p in pauses if a + lo <= p <= a + hard]
+        b = fit[-1] if fit else a + hard
+    return a, min(total, b + 0.6)  # עוד חצי שנייה כדי לא לחתוך את ההברה האחרונה
+
+
+def validate(clips: list[dict], total: float, cfg: dict, segments: list[dict] | None = None) -> list[dict]:
     h = cfg["highlights"]
     good = []
     for c in clips:
-        lo, hi = ((h["short_min_sec"], h["short_max_sec"]) if c["kind"] == "short"
-                  else (h["long_min_sec"], h["long_max_sec"]))
-        a = max(0.0, float(c["start_sec"]))
-        b = min(total, float(c["end_sec"]))
-        if b - a > hi:
-            b = a + hi
-        if b - a < lo:
+        if c["kind"] == "short":
+            lo, hi = h["short_min_sec"], h["short_max_sec"]
+            hard = hi                       # שורטס – מגבלה אמיתית של יוטיוב/ההגדרה
+        else:
+            lo, hi = h["long_min_sec"], h["long_max_sec"]
+            hard = hi * 1.5                 # סרטון ארוך – עדיף קצת יותר ארוך מאשר לחתוך נושא באמצע
+        a, b = _snap(c, segments or [], total, lo, hi, hard)
+        if b - a < lo * 0.8:
             log.debug("מדלג על קליפ קצר מדי: %s", c["title"])
             continue
         c["start_sec"], c["end_sec"] = round(a, 2), round(b, 2)
@@ -252,4 +299,4 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
             log.warning("בחירה עם Claude נכשלה (%s) – עובר לבחירה לפי הייפ", e)
     if not clips:
         clips = pick_heuristic(hype, streamer, cfg)
-    return validate(clips, total, cfg)
+    return validate(clips, total, cfg, segments)

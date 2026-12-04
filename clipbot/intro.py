@@ -24,7 +24,7 @@ ANORM = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 
 
 def settings(cfg: dict) -> dict:
-    s = {"teaser": True, "logo": True, "like_sub": True}
+    s = {"teaser": True, "logo": True, "like_sub": True, "outro": True}
     s.update(cfg.get("editing", {}).get("long_intro") or {})
     return s
 
@@ -133,7 +133,9 @@ def _whoosh_audio(dur: float) -> list[str]:
 
 
 def render_logo_intro(bg: Image.Image, logo: Image.Image, title: str, accent: tuple, out: Path,
-                      cfg: dict, dur: float = 2.8) -> Path:
+                      cfg: dict, dur: float = 2.8, outro: bool = False) -> Path:
+    """פתיח: הבזק לבן → הלוגו קופץ → גדל ונעלם לתוך הסרטון.
+    סיום (outro=True): נכנס מהשחור → הלוגו קופץ עם "תודה שצפיתם" → נשאר ונבלע בשחור."""
     base = ImageOps.fit(bg.convert("RGB"), (W, H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(22))
     base = ImageEnhance.Brightness(base).enhance(0.35).convert("RGBA")
     rays = _rays(2300, accent)
@@ -149,7 +151,7 @@ def render_logo_intro(bg: Image.Image, logo: Image.Image, title: str, accent: tu
         n = int(dur * FPS)
         for i in range(n):
             t = i / FPS
-            out_k = _ease((t - (dur - 0.5)) / 0.5)          # 0→1 ביציאה
+            out_k = 0.0 if outro else _ease((t - (dur - 0.5)) / 0.5)   # 0→1 ביציאה
             frame = base.copy()
             r = rays.rotate(t * 25, resample=Image.BILINEAR)
             frame.alpha_composite(r, ((W - r.width) // 2, (H - r.height) // 2 - 60))
@@ -170,8 +172,12 @@ def render_logo_intro(bg: Image.Image, logo: Image.Image, title: str, accent: tu
                 if k > 0:
                     y = int(H + 10 - (H + 10 - (H - 230)) * k + 300 * out_k)
                     frame.alpha_composite(bar, ((W - bar.width) // 2, y))
-            flash = max(0.0, 1 - t / 0.22)                     # הבזק לבן בכניסה
+            flash = 0.0 if outro else max(0.0, 1 - t / 0.22)   # הבזק לבן בכניסה
             rgb = frame.convert("RGB")
+            if outro:  # נכנס מהשחור ונגמר בשחור
+                dark = max(1 - t / 0.4, (t - (dur - 0.8)) / 0.8, 0.0)
+                if dark > 0:
+                    rgb = Image.blend(rgb, Image.new("RGB", (W, H), "black"), min(1.0, dark))
             if flash > 0:
                 rgb = Image.blend(rgb, Image.new("RGB", (W, H), "white"), flash * 0.85)
             if out_k > 0.6:                                     # מעבר כהה לתוך הסרטון
@@ -318,6 +324,11 @@ def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: d
             parts.append(f"[v{k}][a{k}]")
             k += 1
         main = k
+        outro_mp4 = None
+        if st["outro"] and logo is not None:
+            bg2 = _frame_at(video, max(start, end - 3), tmp) or Image.new("RGB", (W, H))
+            outro_mp4 = render_logo_intro(bg2, logo, "תודה שצפיתם! הירשמו לעוד קליפים", accent,
+                                          tmp / "outro.mp4", cfg, dur=4.0, outro=True)
         a, vt, at = seek_input(video, start, end - start)
         ins += a
         k += 1
@@ -344,9 +355,20 @@ def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: d
             fc.append(f"[mv1][ovb]overlay=x={xb}:y=H-h-50:eof_action=pass:"
                       f"enable='between(t,{S + 1.6},{S + 3.8})'[mv2]")
             vlabel = "mv2"
-        if not parts and vlabel == "mv0":
+        if not parts and vlabel == "mv0" and not outro_mp4:
             return False
-        parts.append(f"[{vlabel}][am]")
+        dur = end - start
+        if outro_mp4:  # הסרטון נגמר בעדינות (דעיכה) ואז מגיע הסיום עם הלוגו
+            fc.append(f"[{vlabel}]fade=t=out:st={max(0.0, dur - 0.6):.2f}:d=0.6[mvf]")
+            fc.append(f"[am]afade=t=out:st={max(0.0, dur - 0.9):.2f}:d=0.9[amf]")
+            parts.append("[mvf][amf]")
+            ins += ["-i", str(outro_mp4)]
+            fc.append(f"[{k}:v]setpts=PTS-STARTPTS,{NORM}[vo]")
+            fc.append(f"[{k}:a]asetpts=PTS-STARTPTS,{ANORM}[ao]")
+            parts.append("[vo][ao]")
+            k += 1
+        else:
+            parts.append(f"[{vlabel}][am]")
         fc.append("".join(parts) + f"concat=n={len(parts)}:v=1:a=1[v][a]")
         cmd = ["ffmpeg", "-y", "-loglevel", "error", *ins, "-filter_complex", ";".join(fc),
                "-map", "[v]", "-map", "[a]", *video_encoder(20),
@@ -355,6 +377,7 @@ def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: d
         if r.returncode != 0:
             log.warning("הפתיח נכשל (%s) – חותך בלי פתיח", (r.stderr or "")[-300:])
             return False
-    log.info("🎬 נוסף פתיח: תקציר של %d רגעים%s%s", len(moments),
-             ", לוגו" if intro_mp4 else "", ", תנו לייק" if vlabel != "mv0" else "")
+    log.info("🎬 נוסף פתיח: תקציר של %d רגעים%s%s%s", len(moments),
+             ", לוגו" if intro_mp4 else "", ", תנו לייק" if vlabel != "mv0" else "",
+             ", סיום עם לוגו" if outro_mp4 else "")
     return True

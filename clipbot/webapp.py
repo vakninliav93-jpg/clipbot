@@ -382,7 +382,7 @@ def settings():
         cfg["thumbnail"]["use_ai"] = bool(b["thumb_ai"])
     if "long_intro" in b:
         on = bool(b["long_intro"])
-        cfg.setdefault("editing", {})["long_intro"] = {"teaser": on, "logo": on, "like_sub": on}
+        cfg.setdefault("editing", {})["long_intro"] = {"teaser": on, "logo": on, "like_sub": on, "outro": on}
     if "auto_update" in b:
         cfg["updates"]["auto"] = bool(b["auto_update"])
     if "update_repo" in b:
