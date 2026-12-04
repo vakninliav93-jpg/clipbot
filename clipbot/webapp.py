@@ -184,6 +184,7 @@ def state():
             "require_approval": bool(cfg["youtube"].get("require_approval")),
             "schedule": cfg["youtube"].get("schedule", True),
             "remove_music": cfg.get("editing", {}).get("remove_music", True),
+            "has_image_key": bool(cfg["thumbnail"].get("image_api_key")),
             "auto_update": cfg["updates"].get("auto", True),
         },
         "update": update_info,
@@ -441,6 +442,10 @@ def settings():
         cfg["youtube"]["require_approval"] = bool(b["require_approval"])
     if "schedule" in b:
         cfg["youtube"]["schedule"] = bool(b["schedule"])
+    if "image_key" in b and b["image_key"].strip():
+        cfg["thumbnail"]["image_api_key"] = b["image_key"].strip()
+    if b.get("image_key_clear"):
+        cfg["thumbnail"].pop("image_api_key", None)
     if "remove_music" in b:
         cfg.setdefault("editing", {})["remove_music"] = bool(b["remove_music"])
     if "thumb_ai" in b:

@@ -80,8 +80,9 @@ AI_SCHEMA = {
         "text_top": {"type": "string"},
         "text_main": {"type": "string"},
         "color": {"type": "string", "enum": list(PALETTES)},
+        "scene": {"type": "string"},
     },
-    "required": ["best_frame", "text_top", "text_main", "color"],
+    "required": ["best_frame", "text_top", "text_main", "color", "scene"],
     "additionalProperties": False,
 }
 
@@ -93,6 +94,9 @@ AI_PROMPT = """אתה מעצב טאמבניילים ליוטיוב לערוץ ק
    text_top – שורה עליונה קצרה (1–2 מילים, למשל "הצ'אט", "זה היה", "פותח"),
    text_main – המילה/שתיים החזקות שיופיעו ענקיות בפס צבעוני, בדרך כלל עם "!" (למשל "השתגע!", "משוגע!", "תיבות!").
    ביחד זה משפט קצר ומסקרן. בלי אימוג'י, בלי לחזור על כל הכותרת. הצעה ראשונית: "{text}" – אפשר לשפר.
+4. scene – באנגלית: תיאור של תמונת רקע דרמטית וצבעונית שמסמלת את מה שקורה בקליף, כמו בטאמבניילים
+   של ערוצים גדולים (למשל "a glowing treasure chest overflowing with gold coins, cinematic lighting",
+   "a GTA-style sports car escaping police cars at night, neon city"). בלי אנשים ובלי טקסט.
 3. בחר צבע שמתאים לאווירה: green (כללי/Kick), red (דרמה/כעס/הלם), yellow (מצחיק),
    blue (רגוע/מידע), purple (מסתורי/משחק), orange (התרגשות)."""
 
@@ -658,6 +662,31 @@ def _fit_font(draw, text: str, cfg: dict, max_w: int, max_size: int, min_size: i
     return _font(cfg, min_size)
 
 
+def _generated_bg(scene: str, cfg: dict) -> Image.Image | None:
+    """רקע שנוצר ב-AI ליצירת תמונות (OpenAI gpt-image-1) – רק אם הוגדר מפתח. בערך 4–6 סנט לתמונה."""
+    key = cfg.get("thumbnail", {}).get("image_api_key")
+    if not key or not scene:
+        return None
+    try:
+        import urllib.request
+        prompt = (f"YouTube thumbnail background, {scene}. Vivid saturated colors, high contrast, dramatic "
+                  "cinematic lighting, sharp details, wide 16:9 composition with the main object on the right "
+                  "side and empty space on the left. No people, no faces, no text, no letters, no logos.")
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/images/generations",
+            json.dumps({"model": "gpt-image-1", "prompt": prompt, "size": "1536x1024",
+                        "quality": cfg["thumbnail"].get("image_quality", "medium"), "n": 1}).encode(),
+            {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+        with urllib.request.urlopen(req, timeout=180) as r:
+            data = json.loads(r.read())
+        img = Image.open(io.BytesIO(base64.b64decode(data["data"][0]["b64_json"]))).convert("RGB")
+        log.info("🖼️ נוצר רקע AI לטאמבנייל: %s", scene[:80])
+        return img
+    except Exception as e:  # noqa: BLE001
+        log.warning("יצירת רקע AI נכשלה (%s) – משתמש בתמונה מהלייב", e)
+        return None
+
+
 def _scene_bg(frame: Image.Image, cam: tuple | None) -> Image.Image:
     """רקע חי מהלייב (המשחק/מה שעל המסך), בלי חלון המצלמה – כדי שהסטרימר לא יופיע פעמיים."""
     img = frame
@@ -901,6 +930,9 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
             logo = channel_logo(cfg)
         except Exception:  # noqa: BLE001
             pass
+        gen = _generated_bg(ai.get("scene", "") if ai else "", cfg)
+        if gen is not None:
+            bg_frame, cam = gen, None
         img = _style_pro(bg_frame, person, final_text, cfg, palette, badge, cam=cam, logo=logo)
         style = "pro"
     elif person is not None:

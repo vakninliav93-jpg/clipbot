@@ -189,6 +189,10 @@
         <input id="s_key" type="password" placeholder="sk-ant-..." style="direction:ltr">
         <div class="hint">מקבלים ב-<a href="https://console.anthropic.com/" target="_blank">console.anthropic.com</a> ← API Keys. בלי מפתח – הבחירה נעשית לפי הצ'אט ועוצמת הקול.</div>
         <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="s_thumbai" style="width:auto"> 🎨 טאמבניילים עם AI (בוחר את הפרצוף הכי טוב, גוזר את הסטרימר וכותב טקסט)</label>
+        <label>🖼️ רקעים מצוירים ב-AI לטאמבניילים (לא חובה) – מפתח OpenAI</label>
+        <input id="s_imgkey" type="password" placeholder="sk-..." style="direction:ltr">
+        <div class="hint"><span id="imgHint"></span> כמו בערוצים הגדולים (תיבת אוצר, מכונית מרדף...). עולה בערך 4–6 סנט לטאמבנייל. מקבלים ב-<a href="https://platform.openai.com/api-keys" target="_blank">platform.openai.com</a> (צריך להוסיף שם קרדיט). בלי מפתח – הרקע מגיע מהלייב.
+          <a href="#" onclick="api('/api/settings',{image_key_clear:true}).then(load);return false">הסר מפתח</a></div>
         <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="s_intro" style="width:auto"> 🎬 פתיח לסרטונים ארוכים (תקציר של הרגעים הכי טובים + לוגו הערוץ + "תנו לייק והירשמו" + סיום עם הלוגו)</label>
         <div class="row">
           <div style="flex:1"><label>סרטונים ארוכים מכל לייב</label><input id="s_long" type="number" min="0" max="10"></div>
@@ -431,6 +435,7 @@ function fillSettings() {
   $("claudeHint").textContent = s.has_claude_key ? "✓ יש מפתח שמור" : "אין מפתח עדיין";
   $("s_thumbai").checked = s.thumb_ai; $("s_repo").value = s.update_repo ? "https://github.com/" + s.update_repo : "";
   $("s_autoupd").checked = s.auto_update; $("s_intro").checked = s.long_intro;
+  $("imgHint").textContent = s.has_image_key ? "✓ יש מפתח שמור." : "";
   $("s_sched").checked = s.schedule; $("s_music").checked = s.remove_music; $("s_approve").checked = s.require_approval;
   $("tgHint").textContent = s.telegram ? "✓ מחובר – ההתראות מגיעות לטלגרם" : s.telegram_token ? "הטוקן שמור – שלח הודעה לבוט ולחץ חבר" : "לא מחובר";
   $("logoHint").textContent = s.has_logo ? "✓ הועלה" : "(עוד לא הועלה)";
@@ -443,8 +448,8 @@ async function saveSettings() {
     max_long_clips: +$("s_long").value, max_shorts: +$("s_shorts").value, stream_quality: $("s_quality").value,
     delete_after_days: +$("s_days").value, chunk_minutes: +$("s_chunk").value, transcription_model: $("s_model").value, claude_key: $("s_key").value,
     thumb_ai: $("s_thumbai").checked, long_intro: $("s_intro").checked, auto_update: $("s_autoupd").checked, update_repo: $("s_repo").value,
-    schedule: $("s_sched").checked, remove_music: $("s_music").checked, require_approval: $("s_approve").checked });
-  $("s_key").value = ""; toast("ההגדרות נשמרו ✓"); load();
+    image_key: $("s_imgkey").value, schedule: $("s_sched").checked, remove_music: $("s_music").checked, require_approval: $("s_approve").checked });
+  $("s_key").value = ""; $("s_imgkey").value = ""; toast("ההגדרות נשמרו ✓"); load();
 }
 async function tgConnect() {
   try { await api("/api/telegram", {token: $("tg_token").value}); } catch (e) { $("tg_token").value = ""; load(); return; }
