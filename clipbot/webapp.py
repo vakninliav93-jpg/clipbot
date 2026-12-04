@@ -105,6 +105,12 @@ def media():
 
 # ---------------- סטטוס ----------------
 
+@app.post("/api/claude/retry")
+def claude_retry():
+    service.retry_claude()
+    return jsonify(ok=True)
+
+
 @app.get("/api/state")
 def state():
     streamers = []
@@ -142,6 +148,7 @@ def state():
         "streamers": streamers,
         "recordings": recs,
         "eta": eta,
+        "claude_problem": service.claude_problem,
         "logs": list(logbuf.lines)[-120:],
         "disk_free_gb": round(free / 1e9, 1),
         "youtube": {"has_secret": Path(cfg["youtube"]["client_secrets_file"]).exists(),
@@ -428,6 +435,7 @@ def settings():
     if b.get("claude_key"):
         cfg["anthropic_api_key"] = b["claude_key"].strip()
         os.environ["ANTHROPIC_API_KEY"] = cfg["anthropic_api_key"]
+        service.retry_claude()  # מפתח חדש – מנסים מיד
     save_config()
     log.info("⚙️ ההגדרות נשמרו")
     return jsonify(ok=True)

@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import kick, pipeline, progress, recorder
+from . import highlights, kick, pipeline, progress, recorder
 
 log = logging.getLogger("clipbot.service")
 
@@ -31,6 +31,8 @@ class ClipService:
         self.status: dict[str, dict] = {}   # slug -> {live, state, title, since}
         self.processing: set[str] = set()   # תיקיות שמעובדות עכשיו
         self.queued: set[str] = set()       # תיקיות שמחכות לעיבוד
+        self.claude_problem: str | None = None  # למשל "נגמר הקרדיט בחשבון Claude"
+        self._retry_wake = threading.Event()    # "נסה שוב עכשיו" (למשל אחרי שהוסיפו קרדיט)
         self.procs: dict = {}               # slug -> תהליך ההקלטה
         self.paused: dict[str, float] = self._load_paused()  # slug -> עד מתי מושהה (inf = עד שממשיכים ידנית)
         self._pending: list[Path] = []       # תור עיבוד הוגן (ראה _next)
@@ -186,6 +188,20 @@ class ClipService:
                 if self._too_short(folder):
                     continue
                 pipeline.process_recording(folder, self.cfg, upload=True)
+                self.claude_problem = None
+            except highlights.ClaudeUnavailable as e:
+                # התמלול נשמר. מחזירים לתור ומחכים – בלי Claude הקליפים יוצאים גרועים
+                if self.claude_problem != str(e):
+                    log.warning("⛔ %s – עוצר את בחירת הקליפים עד שזה יסודר. ההקלטות מחכות בתור "
+                                "ולא הולכות לאיבוד (התמלול ממשיך). בודק שוב כל 10 דקות.", e)
+                self.claude_problem = str(e)
+                with self._cv:
+                    if folder not in self._pending:
+                        self._pending.append(folder)
+                    self.queued.add(folder.name)
+                    self._cv.notify()
+                self._retry_wake.wait(600)
+                self._retry_wake.clear()
             except Exception as e:  # noqa: BLE001
                 log.exception("עיבוד %s נכשל", folder.name)
                 try:  # מסמנים כדי לא לנסות שוב אוטומטית בכל הפעלה
@@ -208,6 +224,9 @@ class ClipService:
         (w / "skipped.json").write_text(json.dumps({"reason": "short"}), encoding="utf-8")
         log.info("⏭️ %s קצר מדי – מדלג", folder.name)
         return True
+
+    def retry_claude(self) -> None:
+        self._retry_wake.set()
 
     def busy_processing(self) -> bool:
         return bool(self.processing or self.queued)

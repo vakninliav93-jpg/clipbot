@@ -285,6 +285,20 @@ def validate(clips: list[dict], total: float, cfg: dict, segments: list[dict] | 
     return good
 
 
+class ClaudeUnavailable(RuntimeError):
+    """אין קרדיט / המפתח לא תקין – לא בוחרים קליפים "עיוורים", מחכים שיסדרו."""
+
+
+def account_problem(e: Exception) -> str | None:
+    """מחזיר הסבר בעברית אם השגיאה היא בעיה בחשבון Claude (ולא תקלה רגעית)."""
+    msg = str(e).lower()
+    if "credit balance" in msg or "billing" in msg:
+        return "נגמר הקרדיט בחשבון Claude"
+    if "authentication_error" in msg or "invalid x-api-key" in msg or "401" in msg[:40]:
+        return "מפתח ה-Claude לא תקין"
+    return None
+
+
 def select_highlights(video: Path, folder: Path, segments: list[dict], loud: list[float],
                       meta: dict, streamer: str, total: float, cfg: dict) -> list[dict]:
     chat = chat_rate(folder / "chat.jsonl", meta.get("started_at", 0), int(total) + 1)
@@ -296,6 +310,9 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
             clips = pick_with_claude(text, streamer, meta.get("stream_title", ""), total, cfg)
             log.info("Claude בחר %d קליפים", len(clips))
         except Exception as e:  # noqa: BLE001
+            why = account_problem(e)
+            if why:
+                raise ClaudeUnavailable(why) from e
             log.warning("בחירה עם Claude נכשלה (%s) – עובר לבחירה לפי הייפ", e)
     if not clips:
         clips = pick_heuristic(hype, streamer, cfg)

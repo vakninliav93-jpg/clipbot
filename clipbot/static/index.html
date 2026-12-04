@@ -119,6 +119,7 @@
     </div>
 
     <h2>הקלטות</h2>
+    <div id="claudeBox" style="display:none;margin:-4px 0 12px;padding:12px 14px;border-radius:12px;background:rgba(255,70,70,.14);color:#ff6b6b;font-weight:600;line-height:1.6"></div>
     <div id="etaBox" style="display:none;margin:-4px 0 12px;padding:10px 14px;border-radius:12px;background:rgba(255,176,32,.12);color:var(--amber);font-weight:600"></div>
     <div class="card" style="padding:4px 12px"><table><thead><tr><th>הקלטה</th><th>כותרת הלייב</th><th>גודל</th><th>מצב</th><th></th></tr></thead><tbody id="recs"></tbody></table></div>
 
@@ -308,6 +309,13 @@ async function load() {
     return `<tr><td style="direction:ltr;text-align:right">${esc(r.name)}</td><td>${esc(r.title)}</td><td>${(r.size_mb/1000).toFixed(1)}GB</td><td>${st}</td><td><div class="row" style="justify-content:flex-end">${act}</div></td></tr>`;
   }).join("") || `<tr><td colspan="5" class="empty">עדיין אין הקלטות. הפעל את המעקב (למעלה משמאל) וכל לייב יוקלט אוטומטית.</td></tr>`;
 
+  const CB = $("claudeBox");
+  if (S.claude_problem) {
+    CB.style.display = "";
+    CB.innerHTML = `⛔ ${esc(S.claude_problem)} – בחירת הקליפים מחכה עד שזה יסודר (ההקלטות לא הולכות לאיבוד).<br>
+      ${S.claude_problem.includes("קרדיט") ? `טוענים קרדיט באתר <a href="https://console.anthropic.com/settings/billing" target="_blank" style="color:inherit">console.anthropic.com</a> ← Billing, ואז לוחצים ` : "מתקנים את המפתח בהגדרות, ואז לוחצים "}
+      <button class="btn small" onclick="api('/api/claude/retry',{}).then(()=>toast('מנסה שוב...'))">🔄 נסה שוב עכשיו</button>`;
+  } else CB.style.display = "none";
   const E = $("etaBox");
   if (S.eta) {
     const at = new Date(S.eta.done_at * 1000).toLocaleTimeString("he-IL", {hour: "2-digit", minute: "2-digit"});
