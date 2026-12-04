@@ -77,10 +77,11 @@ AI_SCHEMA = {
     "type": "object",
     "properties": {
         "best_frame": {"type": "integer"},
-        "text": {"type": "string"},
+        "text_top": {"type": "string"},
+        "text_main": {"type": "string"},
         "color": {"type": "string", "enum": list(PALETTES)},
     },
-    "required": ["best_frame", "text", "color"],
+    "required": ["best_frame", "text_top", "text_main", "color"],
     "additionalProperties": False,
 }
 
@@ -88,8 +89,10 @@ AI_PROMPT = """אתה מעצב טאמבניילים ליוטיוב לערוץ ק
 מצורפות {n} תמונות ממוספרות (0 עד {last}) מתוך הקליף "{title}" – {kind}.
 1. בחר את התמונה הכי טובה לטאמבנייל: הפרצוף של הסטרימר גדול, חד וברור, עם הבעה חזקה
    (צחוק, הלם, צעקה, התרגשות), עיניים פתוחות, מסתכל בערך למצלמה. לא תמונה מטושטשת או מתנועעת.
-2. כתוב טקסט לטאמבנייל בעברית: 2–3 מילים (לכל היותר 4), חזק ומסקרן, בלי אימוג'י, בלי לחזור על כל הכותרת.
-   הצעה ראשונית: "{text}" – אפשר לשפר.
+2. כתוב טקסט לטאמבנייל בעברית בשני חלקים, כמו בערוצי הקליפים הגדולים:
+   text_top – שורה עליונה קצרה (1–2 מילים, למשל "הצ'אט", "זה היה", "פותח"),
+   text_main – המילה/שתיים החזקות שיופיעו ענקיות בפס צבעוני, בדרך כלל עם "!" (למשל "השתגע!", "משוגע!", "תיבות!").
+   ביחד זה משפט קצר ומסקרן. בלי אימוג'י, בלי לחזור על כל הכותרת. הצעה ראשונית: "{text}" – אפשר לשפר.
 3. בחר צבע שמתאים לאווירה: green (כללי/Kick), red (דרמה/כעס/הלם), yellow (מצחיק),
    blue (רגוע/מידע), purple (מסתורי/משחק), orange (התרגשות)."""
 
@@ -128,7 +131,7 @@ def _ai_pick(frames: list, title: str, text: str, cfg: dict,
         data = json.loads(next(b.text for b in resp.content if b.type == "text"))
         if not 0 <= data["best_frame"] < len(frames):
             data["best_frame"] = 0
-        data["text"] = data["text"].strip() or text
+        data["text"] = " ".join(x for x in (data["text_top"].strip(), data["text_main"].strip()) if x) or text
         log.info("🎨 AI בחר פריים %d, טקסט: %s, צבע: %s", data["best_frame"], data["text"], data["color"])
         return data
     except Exception as e:  # noqa: BLE001
@@ -635,6 +638,133 @@ def _style_ai(frame: Image.Image, person: Image.Image, text: str, cfg: dict, pal
     return bg
 
 
+def _two_lines(text: str) -> tuple[str, str]:
+    """שורה עליונה קטנה + המילים החזקות (בדרך כלל האחרונות) לפס הצבעוני."""
+    if "|" in text:
+        a, b = text.split("|", 1)
+        return a.strip(), b.strip()
+    w = text.split()
+    if len(w) <= 1:
+        return "", text.strip()
+    k = 1 if len(w) <= 3 else 2
+    return " ".join(w[:-k]), " ".join(w[-k:])
+
+
+def _fit_font(draw, text: str, cfg: dict, max_w: int, max_size: int, min_size: int = 40):
+    for size in range(max_size, min_size, -4):
+        f = _font(cfg, size)
+        if draw.textbbox((0, 0), _rtl(text), font=f, stroke_width=size // 9)[2] <= max_w:
+            return f
+    return _font(cfg, min_size)
+
+
+def _scene_bg(frame: Image.Image, cam: tuple | None) -> Image.Image:
+    """רקע חי מהלייב (המשחק/מה שעל המסך), בלי חלון המצלמה – כדי שהסטרימר לא יופיע פעמיים."""
+    img = frame
+    if cam:
+        x0, y0, x1, y1 = (int(v * (frame.width if i % 2 == 0 else frame.height)) for i, v in enumerate(cam))
+        # לוקחים את הצד הגדול יותר שבלי המצלמה
+        cand = [(0, 0, x0, frame.height), (x1, 0, frame.width, frame.height),
+                (0, 0, frame.width, y0), (0, y1, frame.width, frame.height)]
+        best = max(cand, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]) if (b[2] - b[0]) > 200 and (b[3] - b[1]) > 150 else 0)
+        if (best[2] - best[0]) * (best[3] - best[1]) > frame.width * frame.height * 0.3:
+            img = frame.crop(best)
+    bg = _cover(img)
+    bg = ImageEnhance.Color(bg).enhance(1.6)
+    bg = ImageEnhance.Contrast(bg).enhance(1.25)
+    return bg.filter(ImageFilter.GaussianBlur(2.5))
+
+
+def _style_pro(frame: Image.Image, person: Image.Image, text: str, cfg: dict, palette: tuple,
+               badge: str | None, cam: tuple | None = None, logo: Image.Image | None = None) -> Image.Image:
+    """בסגנון ערוצי הקליפים הגדולים: פרצוף ענק בצד, רקע צבעוני מהלייב,
+    שורה לבנה קטנה + מילה ענקית צהובה על פס אדום משופע בפינה."""
+    acc = _hex(palette[0])
+    bg = _scene_bg(frame, cam)
+    # הארה בצבע מאחורי הראש + כהות בשוליים
+    cx, cy = int(W * 0.33), int(H * 0.4)
+    glow = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(glow).ellipse([cx - 420, cy - 380, cx + 420, cy + 380], fill=150)
+    bg = Image.composite(Image.new("RGB", (W, H), acc), bg, glow.filter(ImageFilter.GaussianBlur(120)))
+    vign = Image.radial_gradient("L").resize((W, H)).point(lambda v: max(0, int((v - 110) * 1.3)))
+    bg = Image.composite(Image.new("RGB", (W, H), (0, 0, 0)), bg, vign).convert("RGBA")
+
+    # הסטרימר: ענק, משמאל, חתוך בתחתית (ראש בערך ב-8% מלמעלה)
+    face = person.info.get("face")
+    scale = H * 1.08 / person.height
+    if face:  # הפנים בגובה ~40% מהטאמבנייל – כמו בערוצים הגדולים
+        scale = max(scale, H * 0.34 / face[3])
+        scale = min(scale, H * 1.6 / person.height)
+    p = _pop(person.convert("RGBA")).resize((int(person.width * scale), int(person.height * scale)), Image.LANCZOS)
+    p = ImageEnhance.Brightness(p).enhance(1.08)
+    if face:
+        fx = (face[0] + face[2] / 2) * scale
+        fy = face[1] * scale
+        px, py = int(W * 0.30 - fx), int(H * 0.30 - fy)   # פנים בשליש העליון, ראש לא נחתך
+    else:
+        px, py = int(W * 0.30 - p.width / 2), H - p.height
+    py = max(py, H - p.height)          # שלא יישאר רווח מתחת לגוף
+    px = max(min(px, W // 2 - p.width // 3), -p.width // 3)
+    a = p.getchannel("A")
+    # אור מסביב (rim light) בצבע + צל רך מאחור
+    rim = a.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(10))
+    shadow = a.filter(ImageFilter.GaussianBlur(25))
+    bg.paste(Image.new("RGBA", p.size, (0, 0, 0, 255)), (px + 20, py + 10), shadow.point(lambda v: v * 0.7))
+    bg.paste(Image.new("RGBA", p.size, (255, 255, 255, 255)), (px, py), rim.point(lambda v: v * 0.55))
+    bg.alpha_composite(p, (px, py))
+
+    # טקסט: למטה מימין
+    top, main = _two_lines(text)
+    d = ImageDraw.Draw(bg)
+    right, max_w = W - 34, int(W * 0.56)
+    mf = _fit_font(d, main, cfg, max_w - 60, 200, 60)
+    ms = mf.size
+    sw = max(6, ms // 9)
+    mb = d.textbbox((0, 0), _rtl(main), font=mf, stroke_width=sw)
+    mw, mh = mb[2] - mb[0], mb[3] - mb[1]
+    by1 = H - 40
+    by0 = by1 - mh - 34
+    # פס משופע אדום (או בצבע) מאחורי המילה הראשית
+    band_col = (225, 18, 28)
+    band = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(band)
+    bx0 = right - mw - 50
+    bd.polygon([(bx0 + 40, by0 + 4), (right + 14, by0 - 10), (right - 10, by1 + 8), (bx0 - 6, by1)],
+               fill=band_col + (255,), outline=(0, 0, 0, 255))
+    band = band.rotate(-3, resample=Image.BICUBIC, center=(right - mw // 2, (by0 + by1) // 2))
+    bsh = band.getchannel("A").filter(ImageFilter.GaussianBlur(12))
+    bg.paste(Image.new("RGBA", (W, H), (0, 0, 0, 255)), (8, 12), bsh.point(lambda v: v * 0.6))
+    bg.alpha_composite(band)
+    main_col = (255, 214, 0)
+    tl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    td = ImageDraw.Draw(tl)
+    tx = right - 25 - mw - mb[0]
+    ty = by0 + (by1 - by0 - mh) // 2 - mb[1]
+    td.text((tx, ty), _rtl(main), font=mf, fill=main_col, stroke_width=sw, stroke_fill="black")
+    if top:
+        tf = _fit_font(d, top, cfg, max_w - 40, int(ms * 0.72), 50)
+        tsw = max(5, tf.size // 9)
+        tb = td.textbbox((0, 0), _rtl(top), font=tf, stroke_width=tsw)
+        td.text((right - 40 - (tb[2] - tb[0]) - tb[0], by0 - (tb[3] - tb[1]) - 6 - tb[1]), _rtl(top), font=tf,
+                fill="white", stroke_width=tsw, stroke_fill="black")
+    tl = tl.rotate(-3, resample=Image.BICUBIC, center=(right - mw // 2, (by0 + by1) // 2))
+    tsh = tl.getchannel("A").filter(ImageFilter.GaussianBlur(6))
+    bg.paste(Image.new("RGBA", (W, H), (0, 0, 0, 255)), (6, 9), tsh.point(lambda v: v * 0.8))
+    bg.alpha_composite(tl)
+
+    # לוגו הערוץ קטן בפינה (כמו סימן מים)
+    if logo is not None:
+        lg = logo.convert("RGBA")
+        lg.thumbnail((96, 96))
+        m = Image.new("L", lg.size, 0)
+        ImageDraw.Draw(m).ellipse([0, 0, lg.width - 1, lg.height - 1], fill=235)
+        bg.paste(lg, (22, H - lg.height - 22), m)
+    bg = bg.convert("RGB")
+    if badge:
+        _badge(bg, badge, cfg, palette[0], left=False)
+    return bg
+
+
 def _style_classic(frame: Image.Image, text: str, cfg: dict, accent: str, badge: str | None) -> Image.Image:
     img = _pop(_cover(frame))
     shade = Image.linear_gradient("L").resize((W, H)).point(lambda v: max(0, (v - 128) * 400 // 255))
@@ -759,7 +889,21 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
         person = _frame_person(person)
         if use_ai:
             person = _ai_clean(person, cfg)
-    if person is not None:
+    if person is not None and tcfg.get("style", "pro") == "pro":
+        cam = None
+        try:
+            cam = (faces.find_cam(video, work) or {}).get("box") if work else None
+        except Exception:  # noqa: BLE001
+            pass
+        logo = None
+        try:
+            from .intro import channel_logo
+            logo = channel_logo(cfg)
+        except Exception:  # noqa: BLE001
+            pass
+        img = _style_pro(bg_frame, person, final_text, cfg, palette, badge, cam=cam, logo=logo)
+        style = "pro"
+    elif person is not None:
         img = _style_ai(bg_frame, person, final_text, cfg, palette, badge)
         style = "ai"
     else:

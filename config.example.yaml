@@ -51,6 +51,7 @@ editing:
 thumbnail:
   use_ai: true                  # Claude בוחר פריים וטקסט + AI גוזר את הסטרימר
   cutout: true
+  style: pro                    # pro = כמו ערוצי הקליפים הגדולים (פרצוף ענק + פס אדום). ai = הסגנון הקודם
   font_file: ""                 # ריק = Rubik (מצורף לתוכנה)
   text_color: "#FFFFFF"
   stroke_color: "#000000"
