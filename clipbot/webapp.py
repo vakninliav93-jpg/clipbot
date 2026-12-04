@@ -43,6 +43,8 @@ cfg.setdefault("thumbnail", {}).setdefault("use_ai", True)
 service = ClipService(cfg)
 update_info: dict = {"current": updater.local_version(), "available": False, "configured": False}
 uploads: dict[str, str] = {}  # clip id -> "uploading" / "error: ..."
+thumb_jobs: dict[str, str] = {}  # clip id -> "waiting" / "working" / "error: ..."
+_manifest_lock = threading.Lock()
 
 app = Flask(__name__, static_folder=str(Path(__file__).parent / "static"), static_url_path="/static")
 app.json.ensure_ascii = False
@@ -284,42 +286,75 @@ def clips():
                         "video_url": media_url(c.get("file")),
                         "thumb_url": media_url(c.get("thumbnail")),
                         "duration": c.get("video_sec") or round(c["end_sec"] - c["start_sec"]),
-                        "upload_status": uploads.get(cid)})
+                        "upload_status": uploads.get(cid), "thumb_status": thumb_jobs.get(cid)})
     return jsonify(out)
+
+
+@app.get("/api/clips/<folder>/<int:i>/thumb")
+def clip_thumb(folder, i):
+    _, data = read_manifest(folder)
+    if not 0 <= i < len(data):
+        abort(404)
+    return jsonify(status=thumb_jobs.get(f"{folder}/{i}"), thumb_url=media_url(data[i].get("thumbnail")),
+                   text=data[i].get("thumbnail_text", ""))
 
 
 @app.post("/api/clips/<folder>/<int:i>")
 def edit_clip(folder, i):
-    m, data = read_manifest(folder)
-    c = data[i]
-    body = request.json
-    for k in ("title", "description", "thumbnail_text"):
-        if k in body:
-            c[k] = body[k].strip()
-    if "tags" in body:
-        c["tags"] = [t.strip() for t in body["tags"].split(",") if t.strip()]
+    body = request.json or {}
+    with _manifest_lock:  # לא לדרוס טאמבנייל שנוצר ברקע באותו רגע
+        m, data = read_manifest(folder)
+        if not 0 <= i < len(data):
+            abort(404)
+        c = data[i]
+        for k in ("title", "description", "thumbnail_text"):
+            if k in body:
+                c[k] = body[k].strip()
+        if "tags" in body:
+            c["tags"] = [t.strip() for t in body["tags"].split(",") if t.strip()]
+        m.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     want_thumb = body.get("regenerate_thumbnail") or body.get("ai_thumbnail")
+    if not want_thumb:
+        return jsonify(ok=True, thumb_url=media_url(c.get("thumbnail")))
+    cid = f"{folder}/{i}"
+    if thumb_jobs.get(cid) in ("waiting", "working"):
+        return jsonify(ok=True, started=True)  # כבר יוצר – לא מתחילים פעמיים
     src, a, b = Path(c.get("source") or ""), c["start_sec"], c["end_sec"]
-    if want_thumb and not src.is_file() and Path(c.get("file") or "").is_file():
+    if not src.is_file():
+        if not Path(c.get("file") or "").is_file():
+            return jsonify(error="קובץ הקליף לא נמצא במחשב – אי אפשר ליצור לו טאמבנייל"), 400
         # ההקלטה המלאה כבר נמחקה (אחרי יום) – לוקחים תמונות מהקליף עצמו
         src = Path(c["file"])
         a, b = 0.0, media_mod.duration(src)
-    if want_thumb and src.is_file():
-        # עם טקסט שהמשתמש כתב – נשמר כמו שהוא. "AI חדש" – ה-AI בוחר שוב תמונה וטקסט.
-        work = Path(cfg["paths"]["work"]) / folder
-        c.setdefault("thumbnail", str(Path(c["file"]).with_suffix(".jpg")))
-        c.update(thumbnail.make_thumbnail(src, a, b,
-                                          c["thumbnail_text"], Path(c["thumbnail"]), cfg,
-                                          badge=c.get("streamer"), title=c.get("title", ""),
-                                          use_ai=bool(body.get("ai_thumbnail")), work=work,
-                                          slug=c.get("slug")))
-        if c.get("youtube_id"):  # הסרטון כבר ביוטיוב – מעדכנים שם את התמונה
-            try:
-                youtube.set_thumbnail(cfg, c["youtube_id"], Path(c["thumbnail"]))
-            except Exception as e:  # noqa: BLE001
-                log.warning("עדכון הטאמבנייל ביוטיוב נכשל: %s", e)
-    m.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return jsonify(ok=True, thumb_url=media_url(c.get("thumbnail")))
+    ai = bool(body.get("ai_thumbnail"))
+    thumb_jobs[cid] = "waiting" if thumbnail._THUMB_LOCK.locked() else "working"
+
+    def run():
+        try:
+            with thumbnail._THUMB_LOCK:  # מחכים לתור (אם עכשיו מעבדים הקלטה)
+                thumb_jobs[cid] = "working"
+                out = Path(c.get("thumbnail") or Path(c["file"]).with_suffix(".jpg"))
+                res = thumbnail._make_thumbnail(
+                    src, a, b, c["thumbnail_text"], out, cfg, badge=c.get("streamer"),
+                    title=c.get("title", ""), use_ai=ai, work=Path(cfg["paths"]["work"]) / folder,
+                    slug=c.get("slug"), redo=(c["thumbnail_text"] or "-") if ai else "")
+            with _manifest_lock:  # קוראים מחדש – אולי ערכו/העלו בינתיים
+                cur = json.loads(m.read_text(encoding="utf-8"))
+                cur[i].update(res, thumbnail=str(out))
+                m.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+            log.info("🎨 טאמבנייל חדש מוכן: %s", c.get("title", ""))
+            if cur[i].get("youtube_id"):  # הסרטון כבר ביוטיוב – מעדכנים שם את התמונה
+                try:
+                    youtube.set_thumbnail(cfg, cur[i]["youtube_id"], out)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("עדכון הטאמבנייל ביוטיוב נכשל: %s", e)
+            thumb_jobs.pop(cid, None)
+        except Exception as e:  # noqa: BLE001
+            log.exception("יצירת טאמבנייל נכשלה")
+            thumb_jobs[cid] = f"error: {e}"
+
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify(ok=True, started=True)
 
 
 @app.delete("/api/clips/<folder>/<int:i>")

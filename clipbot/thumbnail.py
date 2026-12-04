@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import random
 import subprocess
 import tempfile
 from pathlib import Path
@@ -36,10 +37,12 @@ PALETTES = {  # צבע מודגש + שני צבעי רקע לגרדיאנט
 
 # ---------- פריימים ----------
 
-def _frames(video: Path, start: float, end: float, n: int, tmp: Path) -> list[Path]:
+def _frames(video: Path, start: float, end: float, n: int, tmp: Path,
+            jitter: bool = False) -> list[Path]:
     paths = []
     for i in range(n):
-        t = start + (end - start) * (i + 0.5) / n
+        # ביצירה מחדש – רגעים קצת אחרים, כדי שלא ייצא בדיוק אותו טאמבנייל
+        t = start + (end - start) * (i + (random.uniform(0.1, 0.9) if jitter else 0.5)) / n
         p = tmp / f"f{i:02d}.jpg"
         subprocess.run(["ffmpeg", "-y", "-loglevel", "fatal", "-ss", f"{t:.2f}", "-i", str(video),
                         "-frames:v", "1", "-q:v", "2", str(p)], check=False)
@@ -92,9 +95,9 @@ AI_PROMPT = """אתה מעצב טאמבניילים ליוטיוב לערוץ ק
 
 
 def _ai_pick(frames: list, title: str, text: str, cfg: dict,
-             kind: str = "פריימים מהמסך") -> dict | None:
-    tcfg = cfg.get("thumbnail", {})
-    if not tcfg.get("use_ai", True) or not os.environ.get("ANTHROPIC_API_KEY"):
+             kind: str = "פריימים מהמסך", avoid: str = "") -> dict | None:
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        log.warning("🎨 אין מפתח Claude – הטאמבנייל נוצר בלי AI")
         return None
     try:
         import anthropic
@@ -108,7 +111,9 @@ def _ai_pick(frames: list, title: str, text: str, cfg: dict,
             content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                         "data": base64.b64encode(buf.getvalue()).decode()}})
         content.append({"type": "text", "text": AI_PROMPT.format(n=len(frames), last=len(frames) - 1,
-                                                                 title=title, text=text, kind=kind)})
+                                                                 title=title, text=text, kind=kind)
+                        + (f'\n\nזו יצירה מחדש: הטאמבנייל הקודם היה עם הטקסט "{avoid}" והמשתמש רצה משהו אחר. '
+                           "כתוב טקסט אחר וחזק יותר, ואם יש תמונה טובה אחרת – בחר אותה." if avoid else "")})
         client = anthropic.Anthropic()
         resp = client.beta.messages.create(
             model=cfg.get("highlights", {}).get("claude_model", "claude-opus-5-5"),
@@ -218,7 +223,7 @@ def _erase_objects(person: Image.Image, boxes: list[tuple], face: tuple | None =
 
 def _ai_clean(person: Image.Image, cfg: dict) -> Image.Image:
     """Claude מסתכל על הגזירה ומסמן חפצים שנתפסו בטעות (מיקרופון, כיסא...) – והם נמחקים."""
-    if not cfg.get("thumbnail", {}).get("use_ai", True) or not os.environ.get("ANTHROPIC_API_KEY"):
+    if not os.environ.get("ANTHROPIC_API_KEY"):
         return person
     try:
         import anthropic
@@ -679,7 +684,7 @@ def _enhance_small(img: Image.Image, min_h: int = 900) -> Image.Image:
 
 def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, cfg: dict,
                    badge: str | None = None, title: str = "", use_ai: bool = True,
-                   work: Path | None = None, slug: str | None = None) -> dict:
+                   work: Path | None = None, slug: str | None = None, redo: str = "") -> dict:
     """יוצר טאמבנייל. מחזיר את מה שה-AI בחר (טקסט/צבע/סגנון) כדי לשמור בקליף.
 
     חשוב: על הטאמבנייל מופיע רק הסטרימר עצמו. המערכת מזהה את הפנים שלו
@@ -689,6 +694,7 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
 
     tcfg = cfg.get("thumbnail", {})
     want_cut = tcfg.get("cutout", True)
+    use_ai = use_ai and (tcfg.get("use_ai", True) or bool(redo))  # "טאמבנייל חדש עם AI" – תמיד עם AI
 
     ref = None
     if want_cut and work:
@@ -701,7 +707,7 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
             ref = None
 
     with tempfile.TemporaryDirectory() as td:
-        frames = _frames(video, start, end, 12, Path(td))
+        frames = _frames(video, start, end, 12, Path(td), jitter=bool(redo))
         if not frames:
             raise RuntimeError("לא הצלחתי לחלץ פריימים מהווידאו")
         ranked_frames = sorted(frames, key=_score, reverse=True)[:6]
@@ -710,7 +716,10 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
 
         shots: list[tuple] = []  # (תמונה, מרכז הפנים או None)
         if ref is not None:
-            shots = faces.shots_of(video, start, end, ref)[:6]
+            shots = faces.shots_of(video, start, end, ref)
+            if redo:  # מערבבים בין 10 הטובות – כדי לקבל אפשרות אחרת, אבל עדיין איכותית
+                shots = random.sample(shots[:10], len(shots[:10]))
+            shots = shots[:6]
             if not shots:  # בקליף הזה לא רואים אותו – לוקחים מכל ההקלטה
                 from .media import duration
                 shots = faces.shots_of(video, 0, duration(video), ref, n=30)[:6]
@@ -723,10 +732,10 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
 
         if shots:
             ai = _ai_pick([s[0] for s in shots], title or text, text, cfg,
-                          kind="תמונות של הסטרימר") if use_ai else None
+                          kind="תמונות של הסטרימר", avoid=redo) if use_ai else None
             shot, focus = shots[ai["best_frame"]] if ai else shots[0]
         else:
-            ai = _ai_pick(ranked_frames, title or text, text, cfg) if use_ai else None
+            ai = _ai_pick(ranked_frames, title or text, text, cfg, avoid=redo) if use_ai else None
             if ai:
                 bg_frame = Image.open(ranked_frames[ai["best_frame"]]).convert("RGB")
                 bg_frame.load()

@@ -252,7 +252,7 @@ async function api(url, body, method) {
 }
 function toast(msg, err) {
   const t = $("toast"); t.textContent = msg; t.className = "toast show" + (err ? " err" : "");
-  clearTimeout(t._h); t._h = setTimeout(() => t.className = "toast", 3500);
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = "toast", err ? 9000 : 3500);
 }
 function fmtDur(s){ s=Math.round(s); return s>=60 ? `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}` : `${s} שנ'`; }
 function since(t){ if(!t) return ""; const m=Math.round((Date.now()/1000-t)/60); return m<60?`${m} דק'`:`${Math.floor(m/60)} שע' ${m%60} דק'`; }
@@ -439,6 +439,7 @@ async function loadClips() {
   CLIPS = await api("/api/clips");
   const c = $("clipCount"); c.style.display = CLIPS.length ? "" : "none"; c.textContent = CLIPS.length;
   renderClips();
+  CLIPS.filter(thumbBusy).forEach(x => watchThumb(x.id));  // ממשיכים לעקוב גם אחרי רענון הדף
 }
 function renderClips() {
   const list = CLIPS.filter(c => filter === "all" || c.kind === filter || (filter === "pending" && !c.youtube_id) || (filter === "uploaded" && c.youtube_id));
@@ -452,7 +453,7 @@ function clipCard(c) {
   return `<div class="card clip" id="clip-${esc(c.id)}">
     <img src="${c.thumb_url || ""}" onclick="playClip('${esc(c.id)}')" title="לחץ לצפייה">
     <div class="meta"><span class="badge">${c.kind === "short" ? "📱 שורט" : "🎬 ארוך"}</span><span class="badge">${fmtDur(c.duration)}</span>
-      <span class="badge">${esc(c.streamer || c.slug || "")}</span>${st}</div>
+      <span class="badge">${esc(c.streamer || c.slug || "")}</span>${st}${thumbBadge(c)}</div>
     <div class="ttl">${esc(c.title)}</div>
     <div class="why">${esc(c.why)}</div>
     <div class="actions">
@@ -471,13 +472,52 @@ function clipEditor(c) {
     <label>טקסט על הטאמבנייל</label><input id="e_thumb_${c.folder}_${c.index}" value="${esc(c.thumbnail_text)}">
     <img src="${c.thumb_url || ""}" style="margin-top:10px">
     <div class="actions"><button class="btn small primary" onclick="saveClip('${esc(c.id)}')">💾 שמור</button>
-      <button class="btn small" onclick="newThumb('${esc(c.id)}')">🎨 טאמבנייל חדש עם AI</button>
+      <button class="btn small" id="nt_${c.folder}_${c.index}" onclick="newThumb('${esc(c.id)}')" ${thumbBusy(c) ? "disabled" : ""}>${thumbBusy(c) ? "⏳ יוצר טאמבנייל..." : "🎨 טאמבנייל חדש עם AI"}</button>
       <button class="btn small" onclick="editing.delete('${esc(c.id)}');renderClips()">ביטול</button></div></div>`;
 }
+function thumbBusy(c) { return c.thumb_status === "waiting" || c.thumb_status === "working"; }
+function thumbBadge(c) {
+  if (c.thumb_status === "waiting") return `<span class="badge proc"><span class="dot pulse"></span>טאמבנייל בתור</span>`;
+  if (c.thumb_status === "working") return `<span class="badge proc"><span class="dot pulse"></span>יוצר טאמבנייל</span>`;
+  if (c.thumb_status) return `<span class="badge live" title="${esc(c.thumb_status)}">הטאמבנייל נכשל</span>`;
+  return "";
+}
+const thumbWatch = new Set();
 async function newThumb(id) {
-  toast("יוצר טאמבנייל חדש... (עד דקה)");
-  await api(`/api/clips/${id}`, {ai_thumbnail: true});
-  toast("טאמבנייל חדש מוכן ✓ (אם הסרטון כבר ביוטיוב – עודכן גם שם)"); await loadClips();
+  const c = CLIPS.find(x => x.id === id);
+  if (c) c.thumb_status = "working";
+  setThumbBtn(id, true);
+  try { await api(`/api/clips/${id}`, {ai_thumbnail: true}); }
+  catch (e) { if (c) c.thumb_status = null; setThumbBtn(id, false); return; }
+  toast("🎨 יוצר טאמבנייל חדש... זה לוקח בערך דקה. אפשר להמשיך לעבוד – התמונה תתחלף לבד.");
+  watchThumb(id);
+}
+function setThumbBtn(id, busy, label) {
+  const b = $("nt_" + id.replace("/", "_"));
+  if (b) { b.disabled = busy; b.textContent = label || (busy ? "⏳ יוצר טאמבנייל..." : "🎨 טאמבנייל חדש עם AI"); }
+}
+async function watchThumb(id) {
+  if (thumbWatch.has(id)) return;
+  thumbWatch.add(id);
+  const c0 = CLIPS.find(x => x.id === id), oldUrl = c0 && c0.thumb_url;
+  try {
+    for (;;) {
+      await new Promise(r => setTimeout(r, 3000));
+      const j = await api(`/api/clips/${id}/thumb`);
+      const c = CLIPS.find(x => x.id === id);
+      if (c) c.thumb_status = j.status;
+      if (j.status === "waiting") { setThumbBtn(id, true, "⏳ מחכה לתור (מעבד הקלטה)..."); continue; }
+      if (j.status === "working") { setThumbBtn(id, true); continue; }
+      if (j.status) { toast("יצירת הטאמבנייל נכשלה: " + j.status.replace(/^error: /, ""), true); setThumbBtn(id, false); break; }
+      if (c) { c.thumb_url = j.thumb_url; c.thumbnail_text = j.text; }
+      document.querySelectorAll(`#clip-${CSS.escape(id)} img`).forEach(im => im.src = j.thumb_url);
+      const t = $("e_thumb_" + id.replace("/", "_")); if (t) t.value = j.text;
+      setThumbBtn(id, false);
+      toast(j.thumb_url !== oldUrl ? "טאמבנייל חדש מוכן ✓ (אם הסרטון כבר ביוטיוב – עודכן גם שם)" : "נוצר טאמבנייל ✓");
+      break;
+    }
+  } catch (e) { setThumbBtn(id, false); }
+  finally { thumbWatch.delete(id); }
 }
 function playClip(id) { editing.add(id); renderClips(); }
 function editClip(id) { editing.add(id); renderClips(); }
@@ -487,7 +527,8 @@ async function saveClip(id) {
   toast(thumbText !== c.thumbnail_text ? "שומר ויוצר טאמבנייל חדש..." : "שומר...");
   await api(`/api/clips/${id}`, {title: $("e_title_" + k).value, description: $("e_desc_" + k).value,
     tags: $("e_tags_" + k).value, thumbnail_text: thumbText, regenerate_thumbnail: thumbText !== c.thumbnail_text});
-  editing.delete(id); toast("נשמר ✓"); loadClips();
+  editing.delete(id); toast("נשמר ✓"); await loadClips();
+  if (thumbText !== c.thumbnail_text) { toast("נשמר ✓ – יוצר טאמבנייל עם הטקסט החדש..."); watchThumb(id); }
 }
 async function uploadClip(id) { await api(`/api/clips/${id}/upload`, {}); toast("מעלה ליוטיוב..."); loadClips(); }
 async function deleteClip(id) { if (confirm("למחוק את הקליפ?")) { await api(`/api/clips/${id}`, undefined, "DELETE"); loadClips(); } }
