@@ -47,6 +47,7 @@ processing:
 editing:
   long_intro: {teaser: true, logo: true, like_sub: true}   # פתיח לסרטונים ארוכים
   burn_subtitles_on_shorts: true
+  remove_music: true            # מוצא מוזיקה ברקע ומשאיר רק את הקול של הסטרימר (נגד חסימות זכויות יוצרים)
   font_file: ""                 # ריק = Rubik (מצורף לתוכנה)
 
 thumbnail:

@@ -124,6 +124,11 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
                 log.warning("הפתיח נכשל (%s) – חותך בלי פתיח", e)
             if not ok:
                 editor.cut_long(video, c["start_sec"], c["end_sec"], mp4)
+        try:  # הגנה מזכויות יוצרים: מוזיקה ברקע → נשאר רק הקול של הסטרימר
+            from . import music
+            c["music_removed_sec"] = round(music.protect(mp4, cfg))
+        except Exception as e:  # noqa: BLE001
+            log.warning("בדיקת מוזיקה: %s", e)
         t_cut = time.time() - t0
         try:  # האורך האמיתי של הקובץ (כולל הפתיח)
             c["video_sec"] = round(media.duration(mp4))

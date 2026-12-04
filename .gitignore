@@ -9,3 +9,4 @@ screen_*
 clipbot/models/sface.onnx
 config.yaml.bak
 config.yaml.tmp
+clipbot/models/UVR-MDX-NET-Voc_FT.onnx
