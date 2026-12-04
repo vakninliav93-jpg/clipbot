@@ -146,7 +146,7 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
         try:
             c.update(thumbnail.make_thumbnail(video, c["start_sec"], c["end_sec"], c["thumbnail_text"],
                                               jpg, cfg, badge=streamer, title=c["title"],
-                                              work=work, slug=slug,
+                                              work=work, slug=slug, paid_ai=c["kind"] == "long",
                                               about=f"{c.get('activity', '')}. {c.get('description', '')}".strip(". ")))
         except Exception as e:  # noqa: BLE001
             log.warning("טאמבנייל נכשל: %s", e)

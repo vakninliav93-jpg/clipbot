@@ -81,8 +81,9 @@ AI_SCHEMA = {
         "text_main": {"type": "string"},
         "color": {"type": "string", "enum": list(PALETTES)},
         "scene": {"type": "string"},
+        "design": {"type": "string"},
     },
-    "required": ["best_frame", "text_top", "text_main", "color", "scene"],
+    "required": ["best_frame", "text_top", "text_main", "color", "scene", "design"],
     "additionalProperties": False,
 }
 
@@ -97,6 +98,10 @@ AI_PROMPT = """אתה מעצב טאמבניילים ליוטיוב לערוץ ק
 4. scene – באנגלית: תיאור של תמונת רקע דרמטית וצבעונית שמסמלת את מה שקורה בקליף, כמו בטאמבניילים
    של ערוצים גדולים (למשל "a glowing treasure chest overflowing with gold coins, cinematic lighting",
    "a GTA-style sports car escaping police cars at night, neon city"). בלי אנשים ובלי טקסט.
+5. design – באנגלית: הוראות לאמן AI שיצייר את כל הטאמבנייל מחדש, כמו מעצב של יוטיובר גדול.
+   הוא יקבל את התמונה של הסטרימר שבחרת (ואת המסך מהלייב). תאר: איזו הבעה מוגזמת (הלם/צחוק/צעקה) –
+   נאמנה למה שבאמת קורה, מה מופיע מסביב שמספר את הסיפור של הקליף (חפצים, מכונית, כסף, דמות מהמשחק,
+   חץ/עיגול אדום על משהו חשוב), רקע ותאורה. 2–4 משפטים, ממוקד וחזק. בלי טקסט ובלי אותיות בתמונה.
 3. בחר צבע שמתאים לאווירה: green (כללי/Kick), red (דרמה/כעס/הלם), yellow (מצחיק),
    blue (רגוע/מידע), purple (מסתורי/משחק), orange (התרגשות)."""
 
@@ -708,6 +713,56 @@ def _generated_bg(scene: str, cfg: dict) -> Image.Image | None:
         return None
 
 
+def _ai_full_bg(person_shot: Image.Image, screen: Image.Image | None, design: str, cfg: dict) -> Image.Image | None:
+    """כמו OpusClip וכלי הטאמבניילים של היוטיוברים: מודל תמונות מצייר את כל הטאמבנייל מחדש
+    עם הפנים האמיתיות של הסטרימר (לפי התמונה שלו) לפי עיצוב ש-Claude כתב. הטקסט העברי מתווסף אחר כך."""
+    tcfg = cfg.get("thumbnail", {})
+    key = tcfg.get("image_api_key")
+    if not key or not design or not tcfg.get("full_ai", True):
+        return None
+    try:
+        import urllib.request
+        import uuid
+
+        def jpg(im: Image.Image) -> bytes:
+            im = im.convert("RGB")
+            im.thumbnail((1024, 1024))
+            b = io.BytesIO()
+            im.save(b, "JPEG", quality=90)
+            return b.getvalue()
+        prompt = ("Create a professional, viral YouTube thumbnail (16:9 landscape) in the style of top gaming/"
+                  "streamer clip channels. The person from the FIRST image is the star: keep the face, hair, facial hair "
+                  "and identity exactly the same (it must clearly be the same real person), photorealistic, "
+                  "large on the LEFT half of the frame, head and shoulders, very expressive. "
+                  + ("The second image shows what was on the stream screen – use it as context for the scene. "
+                     if screen is not None else "")
+                  + f"Design: {design} "
+                  "Ultra vivid saturated colors, high contrast, strong rim light around the person, depth, sharp "
+                  "focus, clean composition. Keep the BOTTOM-RIGHT area simple and uncluttered (text will be "
+                  "added there later). Absolutely NO text, letters, numbers, words, logos or watermarks.")
+        boundary = uuid.uuid4().hex
+        fields = {"model": tcfg.get("image_model", "gpt-image-1"), "prompt": prompt, "size": "1536x1024",
+                  "quality": tcfg.get("image_quality", "medium"), "input_fidelity": "high", "n": "1"}
+        body = b"".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+                        for k, v in fields.items())
+        for i, im in enumerate([person_shot] + ([screen] if screen is not None else [])):
+            body += (f'--{boundary}\r\nContent-Disposition: form-data; name="image[]"; filename="i{i}.jpg"\r\n'
+                     "Content-Type: image/jpeg\r\n\r\n").encode() + jpg(im) + b"\r\n"
+        body += f"--{boundary}--\r\n".encode()
+        req = urllib.request.Request("https://api.openai.com/v1/images/edits", body,
+                                     {"Content-Type": f"multipart/form-data; boundary={boundary}",
+                                      "Authorization": f"Bearer {key}"})
+        with urllib.request.urlopen(req, timeout=240) as r:
+            data = json.loads(r.read())
+        img = Image.open(io.BytesIO(base64.b64decode(data["data"][0]["b64_json"]))).convert("RGB")
+        log.info("🎨 טאמבנייל AI מלא (כמו OpusClip): %s", design[:90])
+        return _cover(img)
+    except Exception as e:  # noqa: BLE001
+        msg = e.read().decode(errors="ignore")[:300] if hasattr(e, "read") else str(e)
+        log.warning("🎨 טאמבנייל AI מלא נכשל (%s) – עושה טאמבנייל רגיל", msg)
+        return None
+
+
 def _scene_bg(frame: Image.Image, cam: tuple | None) -> Image.Image:
     """רקע חי מהלייב (המשחק/מה שעל המסך), בלי חלון המצלמה – כדי שהסטרימר לא יופיע פעמיים."""
     img = frame
@@ -887,7 +942,8 @@ def _enhance_small(img: Image.Image, min_h: int = 900) -> Image.Image:
 
 def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, cfg: dict,
                    badge: str | None = None, title: str = "", use_ai: bool = True,
-                   work: Path | None = None, slug: str | None = None, redo: str = "", about: str = "") -> dict:
+                   work: Path | None = None, slug: str | None = None, redo: str = "", about: str = "",
+                   paid_ai: bool = True) -> dict:
     """יוצר טאמבנייל. מחזיר את מה שה-AI בחר (טקסט/צבע/סגנון) כדי לשמור בקליף.
 
     חשוב: על הטאמבנייל מופיע רק הסטרימר עצמו. המערכת מזהה את הפנים שלו
@@ -980,13 +1036,19 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
         logo = channel_logo(cfg)
     except Exception:  # noqa: BLE001
         pass
-    if person is not None and pro:
+    full = None
+    if pro and ai and shot is not None and paid_ai:
+        full = _ai_full_bg(shot, bg_frame if person is not None else None, ai.get("design", ""), cfg)
+    if full is not None:
+        img = _pro_finish(full, final_text, cfg, palette, badge, logo)
+        style = "full_ai"
+    elif person is not None and pro:
         cam = None
         try:
             cam = (faces.find_cam(video, work) or {}).get("box") if work else None
         except Exception:  # noqa: BLE001
             pass
-        gen = _generated_bg(ai.get("scene", "") if ai else "", cfg)
+        gen = _generated_bg(ai.get("scene", "") if ai and paid_ai else "", cfg)
         if gen is not None:
             bg_frame, cam = gen, None
         img = _style_pro(bg_frame, person, final_text, cfg, palette, badge, cam=cam, logo=logo)
@@ -995,7 +1057,7 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
         img = _style_ai(bg_frame, person, final_text, cfg, palette, badge)
         style = "ai"
     elif pro:
-        gen = _generated_bg(ai.get("scene", "") if ai else "", cfg)
+        gen = _generated_bg(ai.get("scene", "") if ai and paid_ai else "", cfg)
         img = _style_scene(gen if gen is not None else bg_frame, final_text, cfg, palette, badge, logo)
         style = "scene"
     else:

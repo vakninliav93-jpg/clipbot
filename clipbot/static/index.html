@@ -189,9 +189,9 @@
         <input id="s_key" type="password" placeholder="sk-ant-..." style="direction:ltr">
         <div class="hint">מקבלים ב-<a href="https://console.anthropic.com/" target="_blank">console.anthropic.com</a> ← API Keys. בלי מפתח – הבחירה נעשית לפי הצ'אט ועוצמת הקול.</div>
         <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="s_thumbai" style="width:auto"> 🎨 טאמבניילים עם AI (בוחר את הפרצוף הכי טוב, גוזר את הסטרימר וכותב טקסט)</label>
-        <label>🖼️ רקעים מצוירים ב-AI לטאמבניילים (לא חובה) – מפתח OpenAI</label>
+        <label>🖼️ טאמבניילים מצוירים ב-AI (כמו OpusClip) – מפתח OpenAI (לא חובה)</label>
         <input id="s_imgkey" type="password" placeholder="sk-..." style="direction:ltr">
-        <div class="hint"><span id="imgHint"></span> כמו בערוצים הגדולים (תיבת אוצר, מכונית מרדף...). עולה בערך 4–6 סנט לטאמבנייל. מקבלים ב-<a href="https://platform.openai.com/api-keys" target="_blank">platform.openai.com</a> (צריך להוסיף שם קרדיט). בלי מפתח – הרקע מגיע מהלייב.
+        <div class="hint"><span id="imgHint"></span> Claude צופה בקליף וכותב עיצוב, ו-AI מצייר את כל הטאמבנייל מחדש עם הפנים האמיתיות של הסטרימר + הבעה מוגזמת + מה שקרה בקליף (כסף, מכונית, דמות מהמשחק...). הטקסט בעברית מתווסף אחר כך. עולה בערך 5–7 סנט לטאמבנייל (רק לסרטונים ארוכים וכשלוחצים "טאמבנייל חדש"). מקבלים ב-<a href="https://platform.openai.com/api-keys" target="_blank">platform.openai.com</a> (צריך להוסיף שם קרדיט). בלי מפתח – הרקע מגיע מהלייב.
           <a href="#" onclick="api('/api/settings',{image_key_clear:true}).then(load);return false">הסר מפתח</a></div>
         <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="s_intro" style="width:auto"> 🎬 פתיח לסרטונים ארוכים (תקציר של הרגעים הכי טובים + לוגו הערוץ + "תנו לייק והירשמו" + סיום עם הלוגו)</label>
         <div class="row">
