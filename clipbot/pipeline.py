@@ -77,6 +77,12 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
         clips = highlights.select_highlights(video, folder, segments, loud, meta, streamer, total, cfg)
         log.info("🧠 נבחרו %d קליפים (%.1f דקות)", len(clips), (time.time() - t0) / 60)
         sel_cache.write_text(json.dumps(clips, ensure_ascii=False), encoding="utf-8")
+    if not clips:
+        log.info("🥱 בקטע %s לא היה שום דבר מעניין מספיק לערוץ – לא יוצר קליפים ולא מעלה.", folder.name)
+        (work / "skipped.json").write_text(json.dumps({"reason": "boring"}))
+        clear_resume(work)
+        progress.finish(folder.name)
+        return []
 
     try:  # לתקציר בפתיח: איפה היו הרגעים הכי חמים
         hype = highlights.hype_curve(
@@ -100,7 +106,7 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
             ok = False
             try:
                 ok = intro.cut_long_with_intro(video, c["start_sec"], c["end_sec"], mp4, cfg, hype,
-                                               streamer, c["title"], work)
+                                               streamer, c["title"], work, teaser=c.get("teaser"))
             except Exception as e:  # noqa: BLE001
                 log.warning("הפתיח נכשל (%s) – חותך בלי פתיח", e)
             if not ok:

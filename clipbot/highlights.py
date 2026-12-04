@@ -7,10 +7,14 @@
 """
 from __future__ import annotations
 
+import base64
+import io
 import json
 import logging
 import re
 import statistics
+import subprocess
+import tempfile
 from pathlib import Path
 
 log = logging.getLogger("clipbot.highlights")
@@ -123,9 +127,15 @@ CLIP_SCHEMA = {
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "thumbnail_text": {"type": "string"},
                     "why": {"type": "string"},
+                    "activity": {"type": "string"},
+                    "score": {"type": "integer"},
+                    "teaser": {"type": "array", "items": {
+                        "type": "object",
+                        "properties": {"start_sec": {"type": "number"}, "end_sec": {"type": "number"}},
+                        "required": ["start_sec", "end_sec"], "additionalProperties": False}},
                 },
                 "required": ["kind", "start_sec", "end_sec", "title", "description",
-                             "tags", "thumbnail_text", "why"],
+                             "tags", "thumbnail_text", "why", "activity", "score", "teaser"],
                 "additionalProperties": False,
             },
         }
@@ -150,16 +160,80 @@ SYSTEM_PROMPT = """אתה עורך וידאו מנוסה של ערוץ קליפ�
 - זה יכול להיות סאבתון 24/7: אם הסטרימר ישן, AFK או שיש רק מוזיקה/שקט – אל תבחר מהקטעים האלה.
   עדיף להחזיר מעט קליפים טובים (או אף אחד) מאשר קליפים משעממים.
 
+**תבין מה באמת קורה בלייב:** מצורפות תמונות מהמסך לאורך הלייב (עם הזמן של כל אחת).
+תסתכל עליהן כדי לדעת מה הסטרימר עושה בכל חלק – משחק (איזה? GTA, FIFA...), צופה בסרטון/כתבה/טיקטוק,
+מדבר עם הצ'אט, שיחה עם חבר, קזינו, בישול וכו'. כתוב את זה ב-activity (למשל "משחק GTA 6 – בורח מהמשטרה").
+
+**ציון (score, 1–10) – תהיה קשוח, כמו עורך שמחליט מה עולה לערוץ:**
+10 = ויראלי, כולם ישתפו. 8–9 = מצחיק/מטורף/דרמטי באמת, הייתי צופה עד הסוף. 7 = טוב ומעניין.
+5–6 = בסדר, אבל לא מיוחד. 1–4 = משעמם, שגרתי, "מילוי זמן".
+רק קטעים עם 7 ומעלה ייצאו לערוץ, אז אל תנפח ציונים. אם בלייב הזה אין שום דבר מעניין באמת – החזר רשימה ריקה.
+שאל את עצמך: "האם מישהו שלא מכיר את הסטרימר היה לוחץ על זה וצופה עד הסוף?"
+
+**teaser (רק לסרטונים ארוכים):** 3–4 רגעים מתוך הקליף לתקציר בתחילת הסרטון – הפאנצ'ים הכי חזקים:
+צעקה, צחוק מטורף, משפט מצחיק, רגע ההלם. כל רגע 3–6 שניות, משפט שלם ומובן בלי הקשר (לא חצי מילה),
+מסודרים לפי הזמן ומפוזרים לאורך הקליף. התקציר צריך לגרום לצופה להגיד "וואו, אני חייב לראות את זה".
+לשורטס – רשימה ריקה.
+
 כותרות: בעברית, קצרות (עד 70 תווים), מסקרנות, בסגנון יוטיוב ישראלי – בלי קליקבייט שקרי. אפשר אימוג'י אחד.
 thumbnail_text: 2–4 מילים בלבד, חזק ובולט (למשל "הוא לא האמין!").
 description: 2–3 משפטים על מה קורה בקטע.
 tags: 5–12 תגיות רלוונטיות (שם הסטרימר, שם המשחק, נושא)."""
 
 
-def pick_with_claude(transcript_text: str, streamer: str, stream_title: str,
-                     total_sec: float, cfg: dict) -> list[dict]:
-    import anthropic
+def _jpeg_b64(img, max_side: int) -> str:
+    img = img.convert("RGB")
+    img.thumbnail((max_side, max_side))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=72)
+    return base64.b64encode(buf.getvalue()).decode()
 
+
+def grab_frames(video: Path, times: list[float], max_side: int = 512) -> list[tuple[float, str]]:
+    """[(זמן, תמונה כ-base64)] – לשלוח ל-Claude כדי שיראה מה קורה על המסך."""
+    from PIL import Image
+    out = []
+    with tempfile.TemporaryDirectory() as td:
+        for i, t in enumerate(times):
+            f = Path(td) / f"{i}.jpg"
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{max(0.0, t):.1f}", "-i", str(video),
+                            "-frames:v", "1", "-q:v", "4", str(f)], check=False)
+            if f.exists():
+                try:
+                    out.append((t, _jpeg_b64(Image.open(f), max_side)))
+                except OSError:
+                    pass
+    return out
+
+
+def _images(frames: list[tuple[float, str]], label: str = "תמונה מהמסך") -> list[dict]:
+    content = []
+    for t, b in frames:
+        content.append({"type": "text", "text": f"{label} – {_fmt(t)} ({int(t)}s):"})
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}})
+    return content
+
+
+def _ask(cfg: dict, system: str, content: list, schema: dict, effort: str = "medium",
+         max_tokens: int = 16000) -> dict:
+    import anthropic
+    resp = anthropic.Anthropic().beta.messages.create(
+        model=cfg["highlights"].get("claude_model", "claude-opus-5-5"),
+        max_tokens=max_tokens,
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+        thinking={"type": "adaptive"},
+        output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
+        system=system,
+        messages=[{"role": "user", "content": content}],
+    )
+    if resp.stop_reason in ("refusal", "max_tokens"):
+        raise RuntimeError(f"Claude stop_reason={resp.stop_reason}")
+    return json.loads(next(b.text for b in resp.content if b.type == "text"))
+
+
+def pick_with_claude(transcript_text: str, streamer: str, stream_title: str,
+                     total_sec: float, cfg: dict, frames: list | None = None) -> list[dict]:
     h = cfg["highlights"]
     user = (
         f"סטרימר: {streamer}\nכותרת הלייב: {stream_title or 'לא ידוע'}\n"
@@ -170,22 +244,64 @@ def pick_with_claude(transcript_text: str, streamer: str, stream_title: str,
         "start_sec/end_sec בשניות מתחילת הלייב.\n\n"
         f"<transcript>\n{transcript_text}\n</transcript>"
     )
-    client = anthropic.Anthropic()
-    resp = client.beta.messages.create(
-        model=h.get("claude_model", "claude-opus-5-5"),
-        max_tokens=16000,
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        thinking={"type": "adaptive"},
-        output_config={"effort": "medium",
-                       "format": {"type": "json_schema", "schema": CLIP_SCHEMA}},
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user}],
-    )
-    if resp.stop_reason in ("refusal", "max_tokens"):
-        raise RuntimeError(f"Claude stop_reason={resp.stop_reason}")
-    text = next(b.text for b in resp.content if b.type == "text")
-    return json.loads(text)["clips"]
+    content = _images(frames or []) + [{"type": "text", "text": user}]
+    return _ask(cfg, SYSTEM_PROMPT, content, CLIP_SCHEMA, effort="high", max_tokens=32000)["clips"]
+
+
+# ---------- בדיקה שנייה: "עורך ראשי" עובר על כל קליף לפני שהוא יוצא ----------
+
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {"reviews": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"index": {"type": "integer"}, "keep": {"type": "boolean"},
+                       "score": {"type": "integer"}, "reason": {"type": "string"}},
+        "required": ["index", "keep", "score", "reason"], "additionalProperties": False}}},
+    "required": ["reviews"], "additionalProperties": False,
+}
+
+REVIEW_PROMPT = """אתה העורך הראשי של ערוץ קליפים ביוטיוב של סטרימרים ישראלים. עורך אחר הציע קליפים מלייב,
+ואתה מחליט מה באמת עולה לערוץ. לכל קליף מצורפים: מה שנאמר בו (תמלול מלא) ותמונות מהמסך מתוכו.
+תבדוק לכל קליף:
+- האם יש בו באמת משהו מעניין/מצחיק/דרמטי – או שזה סתם דיבור, המתנה, מסך טעינה, AFK, קריאת דונציות?
+- האם התמונות מתאימות למה שכתוב (למשל באמת רואים GTA / כתבה / את מה שמתואר)?
+- האם הוא עובד לבד, בלי הקשר, ויש לו התחלה וסוף?
+תן ציון 1–10 (קשוח: 7 = טוב ומעניין, 8–9 = מצוין, 10 = ויראלי) ו-keep=true רק אם היית מעלה אותו לערוץ שלך.
+עדיף ערוץ עם מעט קליפים מעולים מאשר הרבה בינוניים. reason – משפט קצר בעברית."""
+
+
+def review_with_claude(clips: list[dict], segments: list[dict], video: Path, streamer: str,
+                       cfg: dict) -> list[dict]:
+    if not clips:
+        return clips
+    content: list = []
+    for i, c in enumerate(clips):
+        a, b = c["start_sec"], c["end_sec"]
+        text = " ".join(s["text"] for s in segments if s["end"] > a and s["start"] < b)
+        if len(text) > 3500:
+            text = text[:1700] + " ... " + text[-1700:]
+        content.append({"type": "text", "text":
+                        f"\n=== קליף {i} ({'שורט' if c['kind'] == 'short' else 'סרטון ארוך'}, "
+                        f"{int(b - a)} שניות) ===\nכותרת: {c['title']}\nמה קורה: {c.get('activity', '')}\n"
+                        f"למה נבחר: {c.get('why', '')}\nתמלול: {text or '(אין דיבור)'}"})
+        n = 2 if c["kind"] == "short" else 3
+        content += _images(grab_frames(video, [a + (b - a) * (k + 0.5) / n for k in range(n)], 384),
+                           label=f"קליף {i}")
+    content.append({"type": "text", "text": f"הסטרימר: {streamer}. תבדוק את כל {len(clips)} הקליפים."})
+    reviews = {r["index"]: r for r in _ask(cfg, REVIEW_PROMPT, content, REVIEW_SCHEMA)["reviews"]}
+    min_score = cfg["highlights"].get("min_score", 7)
+    kept = []
+    for i, c in enumerate(clips):
+        r = reviews.get(i)
+        if r is None:
+            kept.append(c)
+            continue
+        c["score"] = min(int(c.get("score", 10)), int(r["score"]))
+        if r["keep"] and c["score"] >= min_score:
+            kept.append(c)
+        else:
+            log.info("🗑️ ויתרתי על \"%s\" (ציון %d): %s", c["title"], c["score"], r["reason"])
+    return kept
 
 
 # ---------- בחירה בלי AI ----------
@@ -303,17 +419,55 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
                       meta: dict, streamer: str, total: float, cfg: dict) -> list[dict]:
     chat = chat_rate(folder / "chat.jsonl", meta.get("started_at", 0), int(total) + 1)
     hype = hype_curve(chat, loud)
-    clips: list[dict] = []
-    if cfg["highlights"].get("use_claude", True) and segments:
+    h = cfg["highlights"]
+    if h.get("use_claude", True) and segments:
         try:
             text = condensed_transcript(segments, hype)
-            clips = pick_with_claude(text, streamer, meta.get("stream_title", ""), total, cfg)
-            log.info("Claude בחר %d קליפים", len(clips))
+            # תמונות מהמסך לאורך הלייב (בערך כל 8 דקות, עד 16) – כדי לדעת מה הוא עושה
+            n = int(max(4, min(16, total / 480)))
+            frames = grab_frames(video, [total * (k + 0.5) / n for k in range(n)])
+            clips = pick_with_claude(text, streamer, meta.get("stream_title", ""), total, cfg, frames)
+            min_score = h.get("min_score", 7)
+            for c in clips:
+                if int(c.get("score", 10)) < min_score:
+                    log.info("🗑️ לא מספיק מעניין (ציון %s): %s", c.get("score"), c["title"])
+            clips = [c for c in clips if int(c.get("score", 10)) >= min_score]
+            clips = validate(clips, total, cfg, segments)
+            log.info("Claude מצא %d קטעים מעניינים – עובר עליהם שוב לבדוק שהם באמת שווים", len(clips))
+            try:
+                clips = review_with_claude(clips, segments, video, streamer, cfg)
+            except Exception as e:  # noqa: BLE001
+                if account_problem(e):
+                    raise
+                log.warning("הבדיקה השנייה נכשלה (%s) – ממשיך עם מה שנבחר", e)
+            for c in clips:
+                c["teaser"] = _snap_teaser(c.get("teaser") or [], c, segments)
+            return clips      # גם רשימה ריקה = "לא היה פה שום דבר שווה" (לא ממלאים בכוח)
         except Exception as e:  # noqa: BLE001
             why = account_problem(e)
             if why:
                 raise ClaudeUnavailable(why) from e
             log.warning("בחירה עם Claude נכשלה (%s) – עובר לבחירה לפי הייפ", e)
-    if not clips:
-        clips = pick_heuristic(hype, streamer, cfg)
-    return validate(clips, total, cfg, segments)
+    return validate(pick_heuristic(hype, streamer, cfg), total, cfg, segments)
+
+
+def _snap_teaser(moments: list[dict], c: dict, segments: list[dict]) -> list[list[float]]:
+    """רגעי התקציר: בתוך הקליף, 2.5–6 שניות כל אחד, מתחילים ונגמרים במשפט שלם."""
+    if c["kind"] != "long":
+        return []
+    a0, b0 = c["start_sec"], c["end_sec"]
+    starts = _speech_starts(segments)
+    pauses = _pauses(segments, gap=0.35)
+    out: list[list[float]] = []
+    for m in sorted(moments, key=lambda m: m["start_sec"]):
+        a, b = float(m["start_sec"]), float(m["end_sec"])
+        if not (a0 <= a < b0):
+            continue
+        near = [s for s in starts if a - 1.5 <= s <= a + 0.5]
+        if near:
+            a = near[-1] - 0.15
+        ends = [p for p in pauses if a + 2.5 <= p <= a + 6.5]
+        b = min(ends, key=lambda p: abs(p - b)) + 0.25 if ends else min(max(b, a + 3.0), a + 6.0)
+        if all(abs(a - x[0]) > 8 for x in out):
+            out.append([round(a, 2), round(min(b, b0), 2)])
+    return out[:4]

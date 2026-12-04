@@ -302,6 +302,8 @@ async function load() {
     let st = !r.finished ? `<span class="badge rec"><span class="dot pulse"></span>מוקלט עכשיו</span>`
       : r.processing ? `<span class="badge proc"><span class="dot pulse"></span>מעבד${r.progress ? ` · ${r.progress.percent}% · נשאר ${fmtMin(r.progress.left_min)}` : ""}</span>`
       : r.queued ? `<span class="badge proc">ממתין לעיבוד</span>`
+      : r.skipped === "boring" ? `<span class="badge" title="Claude עבר על כל הקטע ולא מצא משהו מספיק מעניין לערוץ">🥱 לא היה מעניין</span>`
+      : r.skipped === "short" ? `<span class="badge" title="הקטע קצר מדי">⏭️ קצר מדי</span>`
       : r.skipped ? `<span class="badge" title="כמעט לא דיברו בקטע הזה – נראה שהסטרימר ישן">😴 דילגתי (שקט)</span>`
       : r.has_clips ? `<span class="badge ok">קליפים מוכנים</span>` : `<span class="badge">לא עובד</span>`;
     const act = r.finished && !r.processing && !r.queued ? `<button class="btn small" onclick="processRec('${esc(r.name)}')">${r.has_clips ? "עבד מחדש" : "✂️ צור קליפים"}</button>

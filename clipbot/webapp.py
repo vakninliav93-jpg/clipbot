@@ -111,6 +111,16 @@ def claude_retry():
     return jsonify(ok=True)
 
 
+def _skip_reason(name: str) -> str | None:
+    f = Path(cfg["paths"]["work"]) / name / "skipped.json"
+    if not f.exists():
+        return None
+    try:
+        return json.loads(f.read_text()).get("reason") or "quiet"
+    except (OSError, ValueError):
+        return "quiet"
+
+
 @app.get("/api/state")
 def state():
     streamers = []
@@ -138,7 +148,7 @@ def state():
                      "processing": d.name in service.processing,
                      "queued": d.name in service.queued,
                      "progress": progress.info(d.name) if d.name in service.processing else None,
-                     "skipped": (Path(cfg["paths"]["work"]) / d.name / "skipped.json").exists()})
+                     "skipped": _skip_reason(d.name)})
     total, used, free = shutil.disk_usage(ROOT)
     eta = queue_eta()
     quota = youtube.DailyQuota(Path(cfg["paths"]["work"]) / "upload_quota.json",

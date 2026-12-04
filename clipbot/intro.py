@@ -292,24 +292,32 @@ def _cam_side(work: Path | None) -> str:
 
 def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: dict,
                         hype: list[float] | None, streamer: str, title: str,
-                        work: Path | None = None) -> bool:
+                        work: Path | None = None, teaser: list | None = None) -> bool:
     """מחזיר True אם הצליח. אם משהו נכשל – מחזיר False וחותכים רגיל."""
     st = settings(cfg)
+    from .media import has_audio
+    if not has_audio(video):  # בלי סאונד הפתיח לא מתחבר – חותכים רגיל
+        return False
     logo = channel_logo(cfg)
     accent = _accent(logo)
-    teaser_len = 2.6
-    moments = teaser_moments(hype or [], start, end, length=teaser_len) if st["teaser"] else []
+    # התקציר: הרגעים ש-Claude בחר (משפטים שלמים, 2.5–6 שנ'), ואם אין – הכי רועשים לפי הצ'אט/קול
+    moments: list[tuple[float, float]] = []
+    if st["teaser"]:
+        moments = [(float(a), float(b) - float(a)) for a, b in (teaser or [])
+                   if start <= float(a) and float(b) - float(a) >= 2]
+        if not moments:
+            moments = [(m, 3.5) for m in teaser_moments(hype or [], start, end, length=3.5, gap=25)]
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         intro_mp4 = None
         if st["logo"] and logo is not None:
-            bg = _frame_at(video, moments[0] if moments else start + 5, tmp) or Image.new("RGB", (W, H))
+            bg = _frame_at(video, moments[0][0] if moments else start + 5, tmp) or Image.new("RGB", (W, H))
             intro_mp4 = render_logo_intro(bg, logo, f"{streamer} | {title}", accent, tmp / "intro.mp4", cfg)
         ins: list[str] = []
         fc: list[str] = []
         parts: list[str] = []
         k = 0
-        for m in moments:
+        for m, teaser_len in moments:
             a, vt, at = seek_input(video, m, teaser_len)
             ins += a
             fc.append(f"[{k}:v]{vt},{NORM},fade=t=in:st=0:d=0.18:color=white[v{k}]")

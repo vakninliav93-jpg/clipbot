@@ -39,6 +39,7 @@ highlights:
   long_max_sec: 1200
   short_min_sec: 20
   short_max_sec: 59
+  min_score: 7                  # רק קטעים שקיבלו 7 ומעלה (מתוך 10) יוצאים לערוץ. 8 = רק הכי טובים
 
 processing:
   workers: 2        # כמה הקלטות לעבד במקביל (1 אם המחשב נתקע)
