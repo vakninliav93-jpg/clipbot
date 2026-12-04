@@ -362,7 +362,8 @@ def edit_clip(folder, i):
                 res = thumbnail._make_thumbnail(
                     src, a, b, c["thumbnail_text"], out, cfg, badge=c.get("streamer"),
                     title=c.get("title", ""), use_ai=ai, work=Path(cfg["paths"]["work"]) / folder,
-                    slug=c.get("slug"), redo=(c["thumbnail_text"] or "-") if ai else "")
+                    slug=c.get("slug"), redo=(c["thumbnail_text"] or "-") if ai else "",
+                    about=f"{c.get('activity', '')}. {c.get('description', '')}".strip(". "))
             with _manifest_lock:  # קוראים מחדש – אולי ערכו/העלו בינתיים
                 cur = json.loads(m.read_text(encoding="utf-8"))
                 cur[i].update(res, thumbnail=str(out))

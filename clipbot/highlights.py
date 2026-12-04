@@ -154,6 +154,8 @@ SYSTEM_PROMPT = """אתה עורך וידאו מנוסה של ערוץ קליפ�
   הסטרימר סיים את המשפט/הסיפור/הוויכוח, והתגובה נרגעה. אם הוא צופה בסרטון, כתבה או קליפ ומגיב –
   הקליף נגמר רק כשהסרטון/הכתבה נגמרו והוא סיים להגיב עליהם. אם המשחק/הסיבוב/האתגר עוד ממשיך – ממשיכים
   עד הסוף שלו. עדיף לסיים כמה שניות מאוחר מדי מאשר שנייה אחת מוקדם מדי.
+- הכותרת, הטקסט לטאמבנייל והתיאור חייבים לתאר את מה שקורה **בתוך הקטע הזה בלבד** – לא נושא אחר מהלייב,
+  לא כותרת הלייב, ולא משהו שקרה לפני או אחרי. אם לא בטוח מה קורה בקטע – תאר את מה שנאמר בו.
 - start_sec: כמה שניות לפני שהרגע מתחיל, כדי שהצופה יבין מה קורה (בשורטס – ממש לפני האקשן).
 - העדף קטעים עם הייפ גבוה, אבל גם נושאים מעניינים עם הייפ נמוך יכולים להיות טובים לסרטון ארוך.
 - אל תבחר: המתנות, "אני כבר חוזר", קריאת דונציות שגרתית, פרסומות, קטעים חופפים.
@@ -264,8 +266,11 @@ REVIEW_SCHEMA = {
     "properties": {"reviews": {"type": "array", "items": {
         "type": "object",
         "properties": {"index": {"type": "integer"}, "keep": {"type": "boolean"},
-                       "score": {"type": "integer"}, "reason": {"type": "string"}},
-        "required": ["index", "keep", "score", "reason"], "additionalProperties": False}}},
+                       "score": {"type": "integer"}, "reason": {"type": "string"},
+                       "what_happens": {"type": "string"}, "title": {"type": "string"},
+                       "thumbnail_text": {"type": "string"}, "description": {"type": "string"}},
+        "required": ["index", "keep", "score", "reason", "what_happens", "title", "thumbnail_text",
+                     "description"], "additionalProperties": False}}},
     "required": ["reviews"], "additionalProperties": False,
 }
 
@@ -276,7 +281,17 @@ REVIEW_PROMPT = """אתה העורך הראשי של ערוץ קליפים בי�
 - האם התמונות מתאימות למה שכתוב (למשל באמת רואים GTA / כתבה / את מה שמתואר)?
 - האם הוא עובד לבד, בלי הקשר, ויש לו התחלה וסוף?
 תן ציון 1–10 (קשוח: 7 = טוב ומעניין, 8–9 = מצוין, 10 = ויראלי) ו-keep=true רק אם היית מעלה אותו לערוץ שלך.
-עדיף ערוץ עם מעט קליפים מעולים מאשר הרבה בינוניים. reason – משפט קצר בעברית."""
+עדיף ערוץ עם מעט קליפים מעולים מאשר הרבה בינוניים. reason – משפט קצר בעברית.
+
+**הכי חשוב – כותרת וטקסט שתואמים בדיוק למה שקורה בקליף:**
+העורך הקודם ראה רק סיכום של כל הלייב, ולפעמים כתב כותרת על משהו שלא קורה בקליף הזה
+(למשל משחק אחר, נושא מכותרת הלייב, או משהו שקרה לפני/אחרי). אתה רואה את הקליף עצמו.
+- what_happens: תאר בעובדות מה באמת קורה בקליף לפי התמלול והתמונות (מה הוא עושה, על מה מדברים, מה הרגע החזק).
+- title: כתוב מחדש (או השאר אם היא מדויקת) כותרת שמתארת רק את מה שקורה בקליף. מסקרנת, עד 70 תווים,
+  בעברית, אפשר אימוג'י אחד. אסור להמציא, אסור להבטיח משהו שלא קורה, ואל תשתמש בכותרת הלייב
+  אם היא לא קשורה לקליף.
+- thumbnail_text: 2–4 מילים שמתאימות לרגע החזק בקליף (לא סתם "מטורף!" כללי אם יש משהו ספציפי).
+- description: 2–3 משפטים מדויקים על מה שקורה בקליף."""
 
 
 def review_with_claude(clips: list[dict], segments: list[dict], video: Path, streamer: str,
@@ -286,14 +301,17 @@ def review_with_claude(clips: list[dict], segments: list[dict], video: Path, str
     content: list = []
     for i, c in enumerate(clips):
         a, b = c["start_sec"], c["end_sec"]
-        text = " ".join(s["text"] for s in segments if s["end"] > a and s["start"] < b)
-        if len(text) > 3500:
-            text = text[:1700] + " ... " + text[-1700:]
+        rows = [f"[{int(s['start'] - a)}s] {s['text']}" for s in segments if s["end"] > a and s["start"] < b]
+        text = "\n".join(rows)
+        if len(text) > 14000:  # סרטון ארוך מאוד – דוגמים שורות מכל החלקים (לא רק התחלה וסוף)
+            step = len(text) / 14000
+            text = "\n".join(rows[int(k * step)] for k in range(int(len(rows) / step)))
         content.append({"type": "text", "text":
                         f"\n=== קליף {i} ({'שורט' if c['kind'] == 'short' else 'סרטון ארוך'}, "
-                        f"{int(b - a)} שניות) ===\nכותרת: {c['title']}\nמה קורה: {c.get('activity', '')}\n"
-                        f"למה נבחר: {c.get('why', '')}\nתמלול: {text or '(אין דיבור)'}"})
-        n = 2 if c["kind"] == "short" else 3
+                        f"{int(b - a)} שניות) ===\nכותרת שהוצעה: {c['title']}\n"
+                        f"טקסט לטאמבנייל שהוצע: {c.get('thumbnail_text', '')}\nמה קורה (לפי העורך הקודם): "
+                        f"{c.get('activity', '')}\nלמה נבחר: {c.get('why', '')}\nתמלול:\n{text or '(אין דיבור)'}"})
+        n = 3 if c["kind"] == "short" else max(4, min(8, int((b - a) / 120)))
         content += _images(grab_frames(video, [a + (b - a) * (k + 0.5) / n for k in range(n)], 384),
                            label=f"קליף {i}")
     content.append({"type": "text", "text": f"הסטרימר: {streamer}. תבדוק את כל {len(clips)} הקליפים."})
@@ -306,6 +324,14 @@ def review_with_claude(clips: list[dict], segments: list[dict], video: Path, str
             kept.append(c)
             continue
         c["score"] = min(int(c.get("score", 10)), int(r["score"]))
+        if r.get("title", "").strip() and r["title"].strip() != c["title"]:
+            log.info("✏️ תיקנתי כותרת כדי שתתאים לקליף: \"%s\" ← \"%s\"", c["title"], r["title"].strip())
+            c["title"] = r["title"].strip()[:100]
+        for k in ("thumbnail_text", "description"):
+            if r.get(k, "").strip():
+                c[k] = r[k].strip()
+        if r.get("what_happens", "").strip():
+            c["activity"] = r["what_happens"].strip()
         if r["keep"] and c["score"] >= min_score:
             kept.append(c)
         else:

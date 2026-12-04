@@ -102,7 +102,7 @@ AI_PROMPT = """אתה מעצב טאמבניילים ליוטיוב לערוץ ק
 
 
 def _ai_pick(frames: list, title: str, text: str, cfg: dict,
-             kind: str = "פריימים מהמסך", avoid: str = "") -> dict | None:
+             kind: str = "פריימים מהמסך", avoid: str = "", about: str = "") -> dict | None:
     if not os.environ.get("ANTHROPIC_API_KEY"):
         log.warning("🎨 אין מפתח Claude – הטאמבנייל נוצר בלי AI")
         return None
@@ -119,6 +119,9 @@ def _ai_pick(frames: list, title: str, text: str, cfg: dict,
                                                         "data": base64.b64encode(buf.getvalue()).decode()}})
         content.append({"type": "text", "text": AI_PROMPT.format(n=len(frames), last=len(frames) - 1,
                                                                  title=title, text=text, kind=kind)
+                        + (f"\n\nמה באמת קורה בקליף (בדקנו את כולו): {about}\n"
+                           "הטקסט על הטאמבנייל והתמונה חייבים להתאים לזה – לא להמציא משהו שלא קורה בקליף."
+                           if about else "")
                         + (f'\n\nזו יצירה מחדש: הטאמבנייל הקודם היה עם הטקסט "{avoid}" והמשתמש רצה משהו אחר. '
                            "כתוב טקסט אחר וחזק יותר, ואם יש תמונה טובה אחרת – בחר אותה." if avoid else "")})
         client = anthropic.Anthropic()
@@ -843,7 +846,7 @@ def _enhance_small(img: Image.Image, min_h: int = 900) -> Image.Image:
 
 def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path, cfg: dict,
                    badge: str | None = None, title: str = "", use_ai: bool = True,
-                   work: Path | None = None, slug: str | None = None, redo: str = "") -> dict:
+                   work: Path | None = None, slug: str | None = None, redo: str = "", about: str = "") -> dict:
     """יוצר טאמבנייל. מחזיר את מה שה-AI בחר (טקסט/צבע/סגנון) כדי לשמור בקליף.
 
     חשוב: על הטאמבנייל מופיע רק הסטרימר עצמו. המערכת מזהה את הפנים שלו
@@ -891,10 +894,10 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
 
         if shots:
             ai = _ai_pick([s[0] for s in shots], title or text, text, cfg,
-                          kind="תמונות של הסטרימר", avoid=redo) if use_ai else None
+                          kind="תמונות של הסטרימר", avoid=redo, about=about) if use_ai else None
             shot, focus = shots[ai["best_frame"]] if ai else shots[0]
         else:
-            ai = _ai_pick(ranked_frames, title or text, text, cfg, avoid=redo) if use_ai else None
+            ai = _ai_pick(ranked_frames, title or text, text, cfg, avoid=redo, about=about) if use_ai else None
             if ai:
                 bg_frame = Image.open(ranked_frames[ai["best_frame"]]).convert("RGB")
                 bg_frame.load()
