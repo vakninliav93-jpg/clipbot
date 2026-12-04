@@ -12,7 +12,16 @@ def load_config(path: str | Path = "config.yaml") -> dict:
     path = Path(path)
     if not path.exists():
         raise SystemExit(f"לא נמצא {path}. העתק את config.example.yaml ל-config.yaml וערוך אותו.")
-    cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    try:
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if "paths" not in cfg:
+            raise ValueError("config.yaml חסר/פגום")
+    except Exception:  # noqa: BLE001
+        bak = path.with_suffix(".yaml.bak")
+        if not bak.exists():
+            raise
+        logging.getLogger("clipbot").warning("config.yaml פגום – משחזר מהגיבוי")
+        cfg = yaml.safe_load(bak.read_text(encoding="utf-8")) or {}
     for key in ("recordings", "work", "output"):
         Path(cfg["paths"][key]).mkdir(parents=True, exist_ok=True)
     return cfg

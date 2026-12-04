@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import logging
 from pathlib import Path
@@ -94,6 +95,10 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
             if not ok:
                 editor.cut_long(video, c["start_sec"], c["end_sec"], mp4)
         t_cut = time.time() - t0
+        try:  # האורך האמיתי של הקובץ (כולל הפתיח)
+            c["video_sec"] = round(media.duration(mp4))
+        except Exception:  # noqa: BLE001
+            pass
         t0 = time.time()
         try:
             c.update(thumbnail.make_thumbnail(video, c["start_sec"], c["end_sec"], c["thumbnail_text"],
@@ -112,53 +117,84 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
     progress.finish(folder.name, learn=fresh)
 
     if upload and cfg.get("youtube", {}).get("auto_upload"):
-        upload_clips(manifest, cfg, slug)
+        try:
+            upload_clips(manifest, cfg, slug)
+        except Exception as e:  # noqa: BLE001
+            log.warning("העלאה אוטומטית נכשלה: %s", e)
     return clips
+
+
+_upload_lock = threading.Lock()
+_uploading: set[str] = set()
+
+
+def _yt_title(c: dict) -> str:
+    """כותרת עד 100 תווים (המגבלה של יוטיוב), ובשורטס – #shorts תמיד נשאר בסוף."""
+    if c["kind"] == "short":
+        return c["title"][:100 - len(" #shorts")].rstrip() + " #shorts"
+    return c["title"][:100]
 
 
 def upload_one(manifest: Path, index: int, cfg: dict, service=None) -> str:
     """מעלה קליפ אחד מתוך clips.json ושומר את מזהה היוטיוב שלו."""
-    clips = json.loads(manifest.read_text(encoding="utf-8"))
-    c = clips[index]
-    if c.get("youtube_id"):
-        return c["youtube_id"]
-    quota = youtube.DailyQuota(Path(cfg["paths"]["work"]) / "upload_quota.json",
-                               cfg["youtube"].get("max_uploads_per_day", 6))
-    if quota.remaining() <= 0:
-        raise RuntimeError("הגענו למכסת ההעלאות היומית של יוטיוב. נסה שוב מחר.")
-    service = service or youtube.get_service(cfg)
-    slug = c.get("slug") or manifest.parent.name.split("_")[0]
-    credit = cfg["youtube"].get("credit_line", "").format(slug=slug)
-    title = c["title"] + (" #shorts" if c["kind"] == "short" else "")
-    desc = f"{c['description']}\n\n{credit}\n\n" + " ".join(
-        "#" + t.replace(" ", "") for t in c["tags"][:5])
-    c["youtube_id"] = youtube.upload(service, Path(c["file"]), title, desc, c["tags"],
-                                     Path(c["thumbnail"]), cfg)
-    quota.add()
-    clips = json.loads(manifest.read_text(encoding="utf-8"))
-    clips[index]["youtube_id"] = c["youtube_id"]
-    manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
-    return c["youtube_id"]
-
-
-def upload_clips(manifest: Path, cfg: dict, slug: str) -> None:
-    clips = json.loads(manifest.read_text(encoding="utf-8"))
-    quota = youtube.DailyQuota(Path(cfg["paths"]["work"]) / "upload_quota.json",
-                               cfg["youtube"].get("max_uploads_per_day", 6))
-    service = youtube.get_service(cfg)
-    credit = cfg["youtube"].get("credit_line", "").format(slug=slug)
-    # שורטס קודם – הם מביאים מנויים מהר
-    for c in sorted(clips, key=lambda c: c["kind"] != "short"):
+    key = f"{manifest.parent.name}/{index}"
+    with _upload_lock:  # לא להעלות את אותו קליף פעמיים (ידני + אוטומטי במקביל)
+        if key in _uploading:
+            raise RuntimeError("הקליף כבר בהעלאה")
+        _uploading.add(key)
+    try:
+        c = json.loads(manifest.read_text(encoding="utf-8"))[index]
         if c.get("youtube_id"):
-            continue
+            return c["youtube_id"]
+        if c.get("deleted") or not Path(c.get("file") or "").is_file():
+            raise RuntimeError("קובץ הקליף לא קיים (נמחק?)")
+        quota = youtube.DailyQuota(Path(cfg["paths"]["work"]) / "upload_quota.json",
+                                   cfg["youtube"].get("max_uploads_per_day", 6))
         if quota.remaining() <= 0:
-            log.warning("הגענו למכסת ההעלאות היומית – השאר יועלו מחר (python -m clipbot upload %s)",
-                        manifest)
-            break
-        title = c["title"] + (" #shorts" if c["kind"] == "short" else "")
+            raise RuntimeError("הגענו למכסת ההעלאות היומית של יוטיוב. נסה שוב מחר.")
+        service = service or youtube.get_service(cfg)
+        slug = c.get("slug") or manifest.parent.name.rsplit("_", 2)[0]
+        credit = cfg["youtube"].get("credit_line", "").format(slug=slug)
         desc = f"{c['description']}\n\n{credit}\n\n" + " ".join(
-            "#" + t.replace(" ", "") for t in c["tags"][:5])
-        c["youtube_id"] = youtube.upload(service, Path(c["file"]), title, desc, c["tags"],
-                                         Path(c["thumbnail"]), cfg)
+            "#" + t.replace(" ", "") for t in c.get("tags", [])[:5])
+        thumb = Path(c.get("thumbnail") or "")
+        vid = youtube.upload(service, Path(c["file"]), _yt_title(c), desc, c.get("tags", []),
+                             thumb if thumb.is_file() else None, cfg)
         quota.add()
+        clips = json.loads(manifest.read_text(encoding="utf-8"))  # קוראים מחדש – אולי ערכו בינתיים
+        clips[index]["youtube_id"] = vid
         manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
+        log.info("⬆️ הועלה ליוטיוב: %s", c["title"])
+        return vid
+    finally:
+        with _upload_lock:
+            _uploading.discard(key)
+
+
+def pending_uploads(manifest: Path) -> list[int]:
+    """אינדקסים של קליפים שעוד לא הועלו – שורטס קודם (הם מביאים מנויים מהר)."""
+    try:
+        clips = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    idx = [i for i, c in enumerate(clips)
+           if not c.get("youtube_id") and not c.get("deleted") and Path(c.get("file") or "").is_file()]
+    return sorted(idx, key=lambda i: clips[i]["kind"] != "short")
+
+
+def upload_clips(manifest: Path, cfg: dict, slug: str = "") -> int:
+    """מעלה את כל מה שעוד לא הועלה. קליף שנכשל לא עוצר את השאר. מחזיר כמה הועלו."""
+    quota = youtube.DailyQuota(Path(cfg["paths"]["work"]) / "upload_quota.json",
+                               cfg["youtube"].get("max_uploads_per_day", 6))
+    service, n = None, 0
+    for i in pending_uploads(manifest):
+        if quota.remaining() <= 0:
+            log.info("הגענו למכסת ההעלאות היומית – השאר יועלו אוטומטית מחר")
+            break
+        try:
+            service = service or youtube.get_service(cfg)
+            upload_one(manifest, i, cfg, service)
+            n += 1
+        except Exception as e:  # noqa: BLE001
+            log.warning("העלאה של קליף %d נכשלה: %s", i + 1, e)
+    return n

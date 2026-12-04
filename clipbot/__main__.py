@@ -79,7 +79,7 @@ def main() -> None:
         pipeline.process_recording(Path(args.folder), cfg, upload=not args.no_upload)
     elif args.cmd == "upload":
         m = Path(args.manifest)
-        pipeline.upload_clips(m, cfg, m.parent.name.split("_")[0])
+        pipeline.upload_clips(m, cfg)
     elif args.cmd == "youtube-login":
         youtube.get_service(cfg)
         print("מחובר ליוטיוב ✅")

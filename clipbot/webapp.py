@@ -21,7 +21,7 @@ os.chdir(ROOT)
 from . import branding, intro, progress, thumbnail, updater, youtube
 from . import media as media_mod  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
-from .pipeline import upload_one  # noqa: E402
+from .pipeline import pending_uploads, upload_clips, upload_one  # noqa: E402
 from .service import ClipService, LogBuffer  # noqa: E402
 
 CONFIG_PATH = ROOT / "config.yaml"
@@ -48,8 +48,21 @@ app = Flask(__name__, static_folder=str(Path(__file__).parent / "static"), stati
 app.json.ensure_ascii = False
 
 
+_cfg_lock = threading.Lock()
+
+
 def save_config() -> None:
-    CONFIG_PATH.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    """שמירה בטוחה: כותבים לקובץ זמני ורק אז מחליפים – כך הקובץ אף פעם לא נשאר חצי כתוב
+    (למשל אם התוכנה נסגרת באמצע עדכון), ושומרים גיבוי של הגרסה הקודמת."""
+    text = yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False)
+    with _cfg_lock:
+        tmp = CONFIG_PATH.with_suffix(".yaml.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, CONFIG_PATH)
+        try:
+            shutil.copy2(CONFIG_PATH, CONFIG_PATH.with_suffix(".yaml.bak"))
+        except OSError:
+            pass
 
 
 def data_dirs() -> list[Path]:
@@ -268,7 +281,7 @@ def clips():
             out.append({**c, "id": cid, "folder": m.parent.name, "index": i,
                         "video_url": media_url(c.get("file")),
                         "thumb_url": media_url(c.get("thumbnail")),
-                        "duration": round(c["end_sec"] - c["start_sec"]),
+                        "duration": c.get("video_sec") or round(c["end_sec"] - c["start_sec"]),
                         "upload_status": uploads.get(cid)})
     return jsonify(out)
 
@@ -540,9 +553,48 @@ def youtube_disconnect():
     return jsonify(ok=True)
 
 
+def auto_upload_loop() -> None:
+    """כל שעה: אם ההעלאה האוטומטית פועלת ויש מכסה – מעלה קליפים שנשארו (למשל כי נגמרה המכסה אתמול)."""
+    time.sleep(120)
+    while True:
+        try:
+            if cfg["youtube"].get("auto_upload") and Path(cfg["youtube"]["token_file"]).exists():
+                week = time.time() - 7 * 86400
+                for m in manifests():  # הכי חדשים קודם
+                    if m.stat().st_mtime < week:
+                        continue
+                    if m.parent.name in service.processing or not pending_uploads(m):
+                        continue
+                    quota = youtube.DailyQuota(Path(cfg["paths"]["work"]) / "upload_quota.json",
+                                               cfg["youtube"].get("max_uploads_per_day", 6))
+                    if quota.remaining() <= 0:
+                        break
+                    upload_clips(m, cfg)
+        except Exception as e:  # noqa: BLE001
+            log.warning("העלאה אוטומטית: %s", e)
+        time.sleep(3600)
+
+
+def _port_busy(port: int) -> bool:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
 def main() -> None:
     port = int(os.environ.get("CLIPBOT_PORT", "8765"))
     url = f"http://127.0.0.1:{port}"
+    for _ in range(10):  # אחרי עדכון – נותנים לגרסה הקודמת כמה שניות להיסגר
+        if not _port_busy(port):
+            break
+        time.sleep(1)
+    else:
+        # ClipBot כבר פתוח בחלון אחר – לא מפעילים עוד עותק (זה היה מקליט ומעבד הכול פעמיים)
+        log.warning("ClipBot כבר פתוח בחלון אחר. פותח את הדף ויוצא – אפשר לסגור את החלון הזה.")
+        if os.environ.get("CLIPBOT_NO_BROWSER") != "1":
+            webbrowser.open(url)
+        return
     log.info("🚀 ClipBot פועל: %s", url)
     service.resume_unfinished()
     if cfg["watch"].get("enabled", True):
@@ -550,6 +602,7 @@ def main() -> None:
     else:
         threading.Thread(target=service.check_all, daemon=True).start()
     threading.Thread(target=auto_update_loop, daemon=True).start()
+    threading.Thread(target=auto_upload_loop, daemon=True).start()
     if os.environ.get("CLIPBOT_NO_BROWSER") != "1":
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     logging.getLogger("werkzeug").setLevel(logging.WARNING)

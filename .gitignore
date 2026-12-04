@@ -7,3 +7,5 @@ __pycache__/
 example_*
 screen_*
 clipbot/models/sface.onnx
+config.yaml.bak
+config.yaml.tmp

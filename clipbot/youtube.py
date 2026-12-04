@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import logging
 import time
-from datetime import date
+import threading
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 log = logging.getLogger("clipbot.youtube")
@@ -30,20 +31,60 @@ def get_service(cfg: dict):
     return build("youtube", "v3", credentials=creds)
 
 
+_quota_lock = threading.Lock()
+
+
+def _yt_day() -> str:
+    """המכסה של יוטיוב מתאפסת בחצות לפי שעון קליפורניה (בערך 10:00 בבוקר בישראל)."""
+    try:
+        from zoneinfo import ZoneInfo
+        return str(datetime.now(ZoneInfo("America/Los_Angeles")).date())
+    except Exception:  # noqa: BLE001  (ב-Windows בלי tzdata)
+        return str((datetime.now(timezone.utc) - timedelta(hours=8)).date())
+
+
+def _safe_tags(tags: list[str]) -> list[str]:
+    """יוטיוב דוחה את כל הסרטון אם התגיות ארוכות מדי (500 תווים ביחד) או עם < >."""
+    out, total = [], 0
+    for t in tags:
+        t = _clean(t).strip()[:60]
+        if not t:
+            continue
+        cost = len(t) + (2 if " " in t else 0) + 1
+        if total + cost > 450:
+            break
+        out.append(t)
+        total += cost
+    return out
+
+
 class DailyQuota:
-    """סופר העלאות ביום כדי לא לחרוג ממכסת ה-API."""
+    """סופר העלאות ביום כדי לא לחרוג ממכסת ה-API. בטוח גם כשכמה העלאות רצות במקביל."""
 
     def __init__(self, path: Path, limit: int):
         self.path, self.limit = path, limit
-        self.data = json.loads(path.read_text()) if path.exists() else {}
+
+    def _read(self) -> dict:
+        try:
+            return json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return {}
 
     def remaining(self) -> int:
-        return self.limit - self.data.get(str(date.today()), 0)
+        with _quota_lock:
+            return self.limit - self._read().get(_yt_day(), 0)
 
     def add(self) -> None:
-        k = str(date.today())
-        self.data[k] = self.data.get(k, 0) + 1
-        self.path.write_text(json.dumps(self.data))
+        with _quota_lock:
+            data = self._read()
+            k = _yt_day()
+            data = {d: v for d, v in data.items() if d >= str(date.today() - timedelta(days=7))}
+            data[k] = data.get(k, 0) + 1
+            self.path.write_text(json.dumps(data))
+
+
+def _clean(text: str) -> str:
+    return text.replace("<", "").replace(">", "")
 
 
 def upload(service, video: Path, title: str, description: str, tags: list[str],
@@ -53,8 +94,8 @@ def upload(service, video: Path, title: str, description: str, tags: list[str],
 
     ycfg = cfg["youtube"]
     body = {
-        "snippet": {"title": title[:100], "description": description[:4900],
-                    "tags": tags[:30], "categoryId": ycfg.get("category_id", "20"),
+        "snippet": {"title": _clean(title)[:100], "description": _clean(description)[:4900],
+                    "tags": _safe_tags(tags), "categoryId": ycfg.get("category_id", "20"),
                     "defaultLanguage": "he", "defaultAudioLanguage": "he"},
         "status": {"privacyStatus": ycfg.get("privacy", "private"),
                    "selfDeclaredMadeForKids": False},
