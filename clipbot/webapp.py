@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -633,6 +634,50 @@ def restore_clip(folder, i):
             log.warning("♻️ השחזור נכשל: %s", e)
             restore_jobs[cid] = f"error: {e}"
     threading.Thread(target=run, daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.post("/api/clips/<folder>/<int:i>/file")
+def restore_from_file(folder, i):
+    """📂 שחזור מקובץ שהמשתמש הוריד (למשל מהמחשב / מיוטיוב) – כשההקלטה המלאה כבר לא קיימת."""
+    with _manifest_lock:
+        m, data = read_manifest(folder)
+        if not 0 <= i < len(data) or not data[i].get("deleted"):
+            abort(404)
+        c = dict(data[i])
+    f = request.files.get("file")
+    if not f or Path(f.filename or "").suffix.lower() not in (".mp4", ".mov", ".mkv", ".webm", ".ts"):
+        return jsonify(error="צריך לבחור קובץ וידאו (mp4)"), 400
+    dst = Path(c.get("file") or (m.parent / f"{i + 1:02d}_{c['kind']}_restored.mp4"))
+    tmp = dst.with_name(dst.stem + "_upload" + Path(f.filename).suffix.lower())
+    f.save(tmp)
+    try:
+        if tmp.suffix == ".mp4":
+            tmp.replace(dst)
+        else:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp), "-c:v", "libx264", "-preset", "fast",
+                            "-crf", "20", "-c:a", "aac", "-movflags", "+faststart", str(dst)], check=True)
+            tmp.unlink(missing_ok=True)
+        dur = media_mod.duration(dst)
+    except Exception as e:  # noqa: BLE001
+        tmp.unlink(missing_ok=True)
+        return jsonify(error=f"הקובץ לא נקרא כווידאו ({str(e)[:100]})"), 400
+    jpg = Path(c.get("thumbnail") or dst.with_suffix(".jpg"))
+    res = {}
+    try:
+        res = thumbnail.make_thumbnail(dst, 0.0, dur, c.get("thumbnail_text", ""), jpg, cfg, badge=c.get("streamer"),
+                                       title=c.get("title", ""), work=Path(cfg["paths"]["work"]) / folder,
+                                       slug=c.get("slug"))
+    except Exception as e:  # noqa: BLE001
+        log.warning("טאמבנייל: %s", e)
+    with _manifest_lock:
+        m, data = read_manifest(folder)
+        data[i].update(res, file=str(dst), thumbnail=str(jpg), video_sec=round(dur))
+        data[i].pop("deleted", None)
+        if not Path(data[i].get("source") or "").is_file():
+            data[i]["source"] = ""
+        save_manifest(m, data)
+    log.info("📂 שוחזר מקובץ: %s", c.get("title", ""))
     return jsonify(ok=True)
 
 

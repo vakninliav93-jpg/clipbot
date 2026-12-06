@@ -725,9 +725,19 @@ function trashCard(c) {
     ${c.restore_status && !busy ? `<div class="why" style="color:var(--red)">${esc(c.restore_status.replace(/^error: /, ""))}</div>` : ""}
     <div class="actions">
       ${c.can_restore ? `<button class="btn small primary" id="rs_${c.folder}_${c.index}" onclick="restoreClip('${esc(c.id)}')" ${busy ? "disabled" : ""}>${busy ? "⏳ משחזר..." : "♻️ שחזר"}</button>`
-        : `<span class="why">ההקלטה המלאה כבר נמחקה מהמחשב – אי אפשר לשחזר</span><div style="direction:ltr;text-align:left;font-size:10px;color:var(--muted);word-break:break-all;width:100%">${esc(c.src_info || "")}</div>`}
+        : `<label class="btn small primary" style="cursor:pointer">📂 יש לי את הקובץ – העלה אותו<input type="file" accept="video/*,.ts,.mkv" style="display:none" onchange="restoreFromFile('${esc(c.id)}', this)"></label>
+           <span class="why">ההקלטה המלאה כבר לא במחשב, אבל אם הורדת את הסרטון – אפשר להחזיר אותו מהקובץ</span><div style="direction:ltr;text-align:left;font-size:10px;color:var(--muted);word-break:break-all;width:100%">${esc(c.src_info || "")}</div>`}
       ${c.kind === "short" && c.can_restore ? storyBtn(c) : ""}
     </div></div>`;
+}
+async function restoreFromFile(id, inp) {
+  const f = inp.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append("file", f);
+  toast("📂 מעלה את הקובץ ומחזיר את הקליף... (עד דקה)");
+  const r = await fetch(`/api/clips/${id}/file`, {method: "POST", body: fd});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) return toast(j.error || "השחזור נכשל", true);
+  toast("📂✅ הקליף חזר לרשימה!"); await loadClips();
 }
 const restoreWatch = new Set();
 async function restoreClip(id) {
