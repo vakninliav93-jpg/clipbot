@@ -38,6 +38,33 @@
   .chatbox{background:#08090b;border:1px solid var(--line);border-radius:var(--radius);padding:12px;height:calc(100vh - 210px);overflow:auto;font-size:14px}
   .chatbox div{padding:3px 0;border-bottom:1px solid #12141a}
   .chatbox .u{font-weight:700;margin-inline-end:6px}
+  .studio{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:20;display:none;align-items:center;justify-content:center;padding:18px}
+  .studio.show{display:flex}
+  .studio .box{background:var(--panel);border:1px solid var(--line);border-radius:18px;width:min(1320px,100%);height:min(860px,100%);display:grid;grid-template-columns:400px 1fr;overflow:hidden}
+  .studio .chatcol{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+  .studio .msgs{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+  .studio .m{padding:10px 12px;border-radius:14px;max-width:92%;line-height:1.55;white-space:pre-wrap}
+  .studio .m.user{background:#5b4ee6;color:#fff;align-self:flex-start}
+  .studio .m.ai{background:var(--panel2);align-self:flex-end}
+  .studio .chips{display:flex;gap:6px;flex-wrap:wrap;padding:0 14px 10px}
+  .studio .chips button{font-size:12.5px;padding:5px 10px}
+  .studio .send{display:flex;gap:8px;padding:12px 14px;border-top:1px solid var(--line)}
+  .studio .prev{padding:18px;overflow:auto;display:flex;flex-direction:column;gap:14px;min-height:0}
+  .studio .big{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:12px;background:#000}
+  .studio .vers{display:flex;gap:10px;overflow-x:auto;padding-bottom:4px}
+  .studio .vers div{flex:0 0 150px;cursor:pointer;border:2px solid transparent;border-radius:10px;padding:3px;font-size:12px;color:var(--muted)}
+  .studio .vers div.on{border-color:#7c6cff;color:var(--text)}
+  .studio .vers img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:7px;display:block}
+  .yt{display:flex;gap:22px;flex-wrap:wrap;padding:14px;border-radius:12px}
+  .yt.dark{background:#0f0f0f;color:#f1f1f1} .yt.light{background:#fff;color:#0f0f0f}
+  .yt .card1{width:300px} .yt .card2{display:flex;gap:8px;width:330px;align-items:flex-start}
+  .yt .th{position:relative} .yt .th img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px;display:block}
+  .yt .card2 .th{flex:0 0 168px}
+  .yt .dur{position:absolute;bottom:5px;right:5px;background:rgba(0,0,0,.82);color:#fff;font-size:11.5px;font-weight:600;padding:1px 4px;border-radius:4px;direction:ltr}
+  .yt .tt{font-weight:600;font-size:14px;margin-top:8px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .yt .card2 .tt{margin-top:0;font-size:13px}
+  .yt .ch{font-size:12px;opacity:.65;margin-top:3px}
+  @media (max-width:900px){.studio .box{grid-template-columns:1fr;grid-template-rows:auto 1fr;height:100%} .studio .chatcol{border:0;border-top:1px solid var(--line);order:2;min-height:340px}}
   .bar{height:8px;border-radius:9px;background:var(--panel2);overflow:hidden} .bar i{display:block;height:100%;background:#7c6cff}
   section{display:none} section.active{display:block}
   h2{font-size:17px;margin:28px 0 12px;color:var(--muted);font-weight:600}
@@ -333,6 +360,44 @@
     <div style="margin-top:16px"><button class="btn primary" onclick="saveSettings()">💾 שמור הגדרות</button></div>
   </section>
 </main>
+<div id="studio" class="studio" onclick="if(event.target===this)closeStudio()">
+  <div class="box">
+    <div class="chatcol">
+      <div class="row" style="justify-content:space-between;padding:14px;border-bottom:1px solid var(--line)">
+        <b style="font-size:17px">🎨 סטודיו טאמבנייל</b>
+        <button class="btn small" onclick="closeStudio()">✕ סגור</button>
+      </div>
+      <div id="stMsgs" class="msgs"></div>
+      <div class="chips" id="stChips">
+        <button class="btn" onclick="stSay(this.textContent)">תעשה 3 גרסאות שונות</button>
+        <button class="btn" onclick="stSay(this.textContent)">טקסט יותר גדול וקצר</button>
+        <button class="btn" onclick="stSay(this.textContent)">פרצוף עם הבעה יותר חזקה</button>
+        <button class="btn" onclick="stSay(this.textContent)">רקע מרגע אחר בקליף</button>
+        <button class="btn" onclick="stSay(this.textContent)">צבעים יותר בולטים</button>
+        <button class="btn" onclick="stSay(this.textContent)">תסמן בעיגול אדום את הדבר החשוב</button>
+        <button class="btn" onclick="stSay(this.textContent)">בלי פרצוף – רק מה שקרה במסך</button>
+      </div>
+      <div class="send">
+        <textarea id="stIn" rows="2" placeholder="מה לשנות? למשל: תכתוב 'הוא השתגע' בצהוב, ותשים את הפרצוף בצד ימין" style="min-height:44px"
+          onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();stSay()}"></textarea>
+        <button class="btn primary" id="stSend" onclick="stSay()">שלח</button>
+      </div>
+    </div>
+    <div class="prev">
+      <img id="stBig" class="big">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <div class="hint" id="stLabel"></div>
+        <button class="btn primary" id="stApply" onclick="stApply()">✅ השתמש בטאמבנייל הזה</button>
+      </div>
+      <div><div class="hint" style="margin-bottom:6px">גרסאות (לחץ כדי לבחור, ההמשך ייבנה על מה שבחרת)</div><div id="stVers" class="vers"></div></div>
+      <div>
+        <div class="row" style="justify-content:space-between"><div class="hint">ככה זה ייראה ביוטיוב</div>
+          <button class="btn small" onclick="stTheme=stTheme==='dark'?'light':'dark';stRender()">🌓 בהיר/כהה</button></div>
+        <div id="stYt" class="yt dark" style="margin-top:6px"></div>
+      </div>
+    </div>
+  </div>
+</div>
 <div id="toast" class="toast"></div>
 
 <script>
@@ -598,6 +663,7 @@ function clipCard(c) {
       ${c.youtube_id ? "" : `<button class="btn small primary" onclick="uploadClip('${esc(c.id)}')" ${c.upload_status === "uploading" ? "disabled" : ""}>⬆️ העלה ליוטיוב</button>`}
       <button class="btn small" onclick="editClip('${esc(c.id)}')">✏️ ערוך</button>
       <button class="btn small" id="nt_${c.folder}_${c.index}" onclick="newThumb('${esc(c.id)}')" ${thumbBusy(c) ? "disabled" : ""}>${thumbBusy(c) ? "⏳ יוצר טאמבנייל..." : "🎨 טאמבנייל חדש עם AI"}</button>
+      <button class="btn small" onclick="openStudio('${esc(c.id)}')">💬 סטודיו טאמבנייל</button>
       <a class="btn small" href="${c.video_url}" download>הורד</a>
       <button class="btn small danger" onclick="deleteClip('${esc(c.id)}')">מחק</button>
     </div></div>`;
@@ -671,6 +737,72 @@ async function saveClip(id) {
 }
 async function uploadClip(id) { await api(`/api/clips/${id}/upload`, {}); toast("מעלה ליוטיוב..."); loadClips(); }
 async function deleteClip(id) { if (confirm("למחוק את הקליפ?")) { await api(`/api/clips/${id}`, undefined, "DELETE"); loadClips(); } }
+
+// ---------- סטודיו טאמבניילים ----------
+let ST = null, stId = null, stSel = null, stTimer = null, stTheme = "dark";
+async function openStudio(id) {
+  stId = id; stSel = null; ST = null;
+  $("studio").classList.add("show"); $("stMsgs").innerHTML = `<div class="hint">טוען...</div>`;
+  await stLoad();
+  if (ST && !ST.messages.length && !ST.status) {
+    if (!ST.has_key) { $("stMsgs").innerHTML = `<div class="m ai">כדי להשתמש בסטודיו צריך מפתח Claude (בהגדרות).</div>`; return; }
+    await api(`/api/studio/${id}`, {message: ""}); stLoad();
+  }
+}
+function closeStudio() { $("studio").classList.remove("show"); stId = null; clearTimeout(stTimer); }
+async function stLoad() {
+  clearTimeout(stTimer);
+  if (!stId) return;
+  ST = await api(`/api/studio/${stId}`);
+  if (stSel == null || !ST.versions.some(v => v.n === stSel)) stSel = ST.current;
+  stRender();
+  if (ST.status === "working") stTimer = setTimeout(stLoad, 2000);
+}
+function stRender() {
+  if (!ST) return;
+  const working = ST.status === "working", err = ST.status && ST.status.startsWith("error");
+  const vurl = n => (ST.versions.find(v => v.n === n) || {}).url;
+  $("stMsgs").innerHTML = ST.messages.map(m => `<div class="m ${m.role}">${esc(m.text)}${
+      m.versions && m.versions.length > 1 ? `<div class="hint" style="margin-top:6px">${m.versions.length} גרסאות למטה ⬇️</div>` : ""}</div>`).join("")
+    + (working ? `<div class="m ai"><span class="dot pulse" style="display:inline-block;margin-inline-end:6px"></span>${ST.versions.length ? "מעצב..." : "מכין את התמונות של הסטרימר מהקליף ומסתכל על הטאמבנייל (בפעם הראשונה לוקח דקה-שתיים)..."}</div>` : "")
+    + (err ? `<div class="m ai" style="color:var(--red)">משהו נכשל: ${esc(ST.status.replace(/^error: /, ""))}</div>` : "");
+  const M = $("stMsgs"); M.scrollTop = M.scrollHeight;
+  $("stSend").disabled = working; document.querySelectorAll("#stChips button").forEach(b => b.disabled = working);
+  const cur = stSel ? vurl(stSel) : ST.original;
+  $("stBig").src = cur || ST.original || "";
+  const lab = (ST.versions.find(v => v.n === stSel) || {}).label;
+  $("stLabel").textContent = stSel ? `גרסה ${stSel}${lab ? " – " + lab : ""}` : "הטאמבנייל הנוכחי של הקליף";
+  $("stApply").disabled = !stSel;
+  $("stVers").innerHTML = `<div class="${!stSel ? "on" : ""}" onclick="stPick(null)"><img src="${ST.original || ""}">הנוכחי</div>` +
+    ST.versions.slice().reverse().map(v => `<div class="${v.n === stSel ? "on" : ""}" onclick="stPick(${v.n})"><img src="${v.url}">${v.n}. ${esc(v.label || "")}</div>`).join("");
+  const dur = fmtYtDur(ST.duration), ch = "SwiftClips IL";
+  $("stYt").className = "yt " + stTheme;
+  $("stYt").innerHTML = `<div class="card1"><div class="th"><img src="${cur || ""}"><span class="dur">${dur}</span></div>
+      <div class="tt">${esc(ST.title)}</div><div class="ch">${ch} · 12K צפיות · לפני שעה</div></div>
+    <div class="card2"><div class="th"><img src="${cur || ""}"><span class="dur">${dur}</span></div>
+      <div><div class="tt">${esc(ST.title)}</div><div class="ch">${ch}</div><div class="ch">12K צפיות</div></div></div>`;
+}
+function fmtYtDur(s) { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), r = s % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(r).padStart(2, "0"); }
+async function stPick(n) {
+  stSel = n; stRender();
+  if (n) await api(`/api/studio/${stId}/select`, {n});
+}
+async function stSay(text) {
+  const msg = (text || $("stIn").value).trim();
+  if (!msg || !stId) return;
+  $("stIn").value = "";
+  if (stSel) await api(`/api/studio/${stId}/select`, {n: stSel});
+  ST.messages.push({role: "user", text: msg}); ST.status = "working"; stRender();
+  try { await api(`/api/studio/${stId}`, {message: msg}); } catch (e) {}
+  stLoad();
+}
+async function stApply() {
+  if (!stSel) return;
+  const r = await api(`/api/studio/${stId}/apply`, {n: stSel});
+  toast(r.youtube ? "✓ הטאמבנייל הוחלף – גם ביוטיוב" : "✓ הטאמבנייל הוחלף");
+  ST.original = r.thumb_url; stRender(); loadClips();
+}
 
 // ---------- פיד ----------
 function ago(iso) {

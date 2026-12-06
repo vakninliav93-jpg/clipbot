@@ -480,6 +480,90 @@ def edit_clip(folder, i):
     return jsonify(ok=True, started=True)
 
 
+# ---------- סטודיו טאמבניילים (עורך AI שמדברים איתו) ----------
+
+def _studio_clip(folder: str, i: int) -> dict:
+    _, data = read_manifest(folder)
+    if not 0 <= i < len(data):
+        abort(404)
+    return data[i]
+
+
+@app.get("/api/studio/<folder>/<int:i>")
+def studio_get(folder, i):
+    from . import thumbstudio
+    c = _studio_clip(folder, i)
+    sess = thumbstudio.session(cfg, folder, i)
+    sd = thumbstudio.studio_dir(cfg, folder, i)
+    return jsonify(status=thumbstudio.jobs.get(f"{folder}/{i}"), messages=sess["messages"],
+                   current=sess.get("current"),
+                   versions=[{"n": v["n"], "label": v.get("label", ""), "url": media_url(str(sd / v["file"]))}
+                             for v in sess["versions"]],
+                   original=media_url(c.get("thumbnail")), title=c.get("title", ""), streamer=c.get("streamer", ""),
+                   kind=c.get("kind"), duration=c.get("video_sec") or round(c["end_sec"] - c["start_sec"]),
+                   youtube_id=c.get("youtube_id"), has_key=thumbstudio.has_key())
+
+
+@app.post("/api/studio/<folder>/<int:i>")
+def studio_say(folder, i):
+    from . import thumbstudio
+    if not thumbstudio.has_key():
+        return jsonify(error="צריך מפתח Claude (בהגדרות) כדי להשתמש בסטודיו"), 400
+    c = _studio_clip(folder, i)
+    msg = str((request.json or {}).get("message", "")).strip()[:600]
+    if not thumbstudio.start(c, folder, i, msg, cfg):
+        return jsonify(error="הסטודיו עדיין עובד על הבקשה הקודמת"), 409
+    return jsonify(ok=True)
+
+
+@app.post("/api/studio/<folder>/<int:i>/select")
+def studio_select(folder, i):
+    from . import thumbstudio
+    thumbstudio.select(cfg, folder, i, int((request.json or {}).get("n", 0)))
+    return jsonify(ok=True)
+
+
+@app.post("/api/studio/<folder>/<int:i>/apply")
+def studio_apply(folder, i):
+    """הגרסה שנבחרה הופכת לטאמבנייל של הקליף (וגם ביוטיוב אם כבר עלה). הקודם נשמר כחלופי."""
+    from . import thumbstudio
+    n = int((request.json or {}).get("n", 0))
+    src = thumbstudio.version_file(cfg, folder, i, n)
+    if not src or not src.is_file():
+        abort(404)
+    sess = thumbstudio.session(cfg, folder, i)
+    spec = next((v["spec"] for v in sess["versions"] if v["n"] == n), {})
+    with _manifest_lock:
+        m, data = read_manifest(folder)
+        c = data[i]
+        out = Path(c.get("thumbnail") or Path(c["file"]).with_suffix(".jpg"))
+        if out.is_file():   # הקודם הופך לטאמבנייל החלופי (למבחן A/B)
+            alt = out.with_name(out.stem.replace("_alt", "") + "_alt.jpg")
+            shutil.copy2(out, alt)
+            c["thumbnail_alt"] = str(alt)
+        shutil.copy2(src, out)
+        c["thumbnail"] = str(out)
+        c["thumbnail_text"] = " ".join(x for x in (spec.get("text_top", ""), spec.get("text_main", "")) if x).strip() \
+            or c.get("thumbnail_text", "")
+        c["thumb_style"] = "studio"
+        save_manifest(m, data)
+        vid = c.get("youtube_id")
+    if vid:
+        def push():
+            try:
+                youtube.set_thumbnail(cfg, vid, out)
+            except Exception as e:  # noqa: BLE001
+                why = youtube.thumb_problem(e)
+                log.warning("עדכון הטאמבנייל ביוטיוב נכשל: %s (ננסה שוב אוטומטית)", why)
+                with _manifest_lock:
+                    m2, d2 = read_manifest(folder)
+                    d2[i]["thumb_pending"] = why
+                    save_manifest(m2, d2)
+        threading.Thread(target=push, daemon=True).start()
+    log.info("🎨 סטודיו: טאמבנייל חדש נבחר ל\"%s\"", c.get("title", ""))
+    return jsonify(ok=True, thumb_url=media_url(str(out)), youtube=bool(vid))
+
+
 @app.delete("/api/clips/<folder>/<int:i>")
 def delete_clip(folder, i):
     with _manifest_lock:
