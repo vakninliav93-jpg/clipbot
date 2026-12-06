@@ -309,6 +309,8 @@
           <div style="flex:1"><label>סרטונים ארוכים לכל שעתיים לייב</label><input id="s_long" type="number" min="0" max="10"></div>
           <div style="flex:1"><label>שורטס לכל שעתיים לייב</label><input id="s_shorts" type="number" min="0" max="20"></div>
         </div>
+        <label style="margin-top:12px">🎯 כמה להיות בררן? (ציון מינימום מתוך 10 שקליפ צריך לקבל כדי לצאת)</label>
+        <select id="s_minscore"><option value="5">5 – הרבה קליפים, גם בינוניים</option><option value="6">6 – יותר קליפים</option><option value="7">7 – מאוזן (מומלץ)</option><option value="8">8 – רק הכי טובים</option></select>
       </div>
 
       <div class="card">
@@ -597,6 +599,7 @@ function fillSettings() {
   $("s_autoupd").checked = s.auto_update; $("s_intro").checked = s.long_intro;
   $("imgHint").textContent = s.has_image_key ? "✓ יש מפתח שמור." : "";
   $("s_sched").checked = s.schedule; $("s_music").checked = s.remove_music; $("s_longmode").value = s.long_mode || "compilation"; $("s_approve").checked = s.require_approval;
+  $("s_minscore").value = String(s.min_score || 7);
   $("tgHint").textContent = s.telegram ? "✓ מחובר – ההתראות מגיעות לטלגרם" : s.telegram_token ? "הטוקן שמור – שלח הודעה לבוט ולחץ חבר" : "לא מחובר";
   $("logoHint").textContent = s.has_logo ? "✓ הועלה" : "(עוד לא הועלה)";
   $("b_slug").innerHTML = S.streamers.map(x => `<option value="${esc(x.slug)}">${esc(x.display_name)}</option>`).join("");
@@ -605,7 +608,7 @@ function fillSettings() {
 async function saveSettings() {
   await api("/api/settings", {
     privacy: $("s_privacy").value, auto_upload: $("s_auto").checked, use_claude: $("s_claude").checked,
-    max_long_clips: +$("s_long").value, max_shorts: +$("s_shorts").value, stream_quality: $("s_quality").value,
+    max_long_clips: +$("s_long").value, max_shorts: +$("s_shorts").value, min_score: +$("s_minscore").value, stream_quality: $("s_quality").value,
     delete_after_days: +$("s_days").value, chunk_minutes: +$("s_chunk").value, transcription_model: $("s_model").value, claude_key: $("s_key").value,
     thumb_ai: $("s_thumbai").checked, long_intro: $("s_intro").checked, auto_update: $("s_autoupd").checked, update_repo: $("s_repo").value,
     image_key: $("s_imgkey").value, schedule: $("s_sched").checked, remove_music: $("s_music").checked, long_mode: $("s_longmode").value, require_approval: $("s_approve").checked });

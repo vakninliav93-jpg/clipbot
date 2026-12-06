@@ -171,6 +171,7 @@ def state():
             "stream_quality": cfg["watch"].get("stream_quality", "best"),
             "max_long_clips": cfg["highlights"]["max_long_clips"],
             "max_shorts": cfg["highlights"]["max_shorts"],
+            "min_score": cfg["highlights"].get("min_score", 7),
             "use_claude": cfg["highlights"].get("use_claude", True),
             "has_claude_key": bool(os.environ.get("ANTHROPIC_API_KEY")),
             "auto_upload": cfg["youtube"].get("auto_upload", False),
@@ -621,6 +622,8 @@ def settings():
     for k in ("max_long_clips", "max_shorts"):
         if k in b:
             cfg["highlights"][k] = int(b[k])
+    if "min_score" in b:
+        cfg["highlights"]["min_score"] = max(4, min(9, int(b["min_score"])))
     if "use_claude" in b:
         cfg["highlights"]["use_claude"] = bool(b["use_claude"])
     if "transcription_model" in b:
