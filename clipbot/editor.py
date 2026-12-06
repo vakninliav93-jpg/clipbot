@@ -174,7 +174,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: K,{font_name},{80 if wide else 86},&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,1,{6 if wide else 7},4,5,40,40,0,-1
+Style: K,{font_name},{96 if wide else 90},&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,1,{6 if wide else 7},4,5,40,40,0,-1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -187,15 +187,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 def subtitle_font(cfg: dict, folder: Path) -> tuple[str, str]:
     """מעתיק את הפונט לתיקייה יחסית _fonts (נתיב עם C: שובר את הפילטר של ffmpeg בווינדוס).
-    מחזיר (תוספת לפילטר, שם הפונט)."""
-    font = Path(cfg.get("editing", {}).get("font_file") or Path(__file__).parent / "fonts" / "Rubik.ttf")
+    מחזיר (תוספת לפילטר, שם הפונט). ברירת מחדל: פונט כתוביות עגול ושמן (Fredoka Bold)."""
+    fonts = Path(__file__).parent / "fonts"
+    font = Path(cfg.get("editing", {}).get("font_file") or fonts / "CaptionBold.ttf")
+    if not font.exists():
+        font = fonts / "CaptionBold.ttf"
     if not font.exists():
         return "", "DejaVu Sans"
+    try:  # השם האמיתי של המשפחה מתוך הקובץ (אחרת libass לא מוצא אותו ונופל לפונט רגיל)
+        from PIL import ImageFont
+        name = ImageFont.truetype(str(font), 10).getname()[0]
+    except Exception:  # noqa: BLE001
+        name = font.stem.split("-")[0].split("[")[0]
     local = folder / "_fonts"
     local.mkdir(exist_ok=True)
     if not (local / font.name).exists():
         shutil.copy(font, local / font.name)
-    return ":fontsdir='_fonts'", font.stem.split("-")[0].split("[")[0]
+    return ":fontsdir='_fonts'", name
 
 
 def long_subs(cfg: dict) -> bool:
@@ -284,15 +292,7 @@ def cut_short(video: Path, start: float, end: float, out: Path, segments: list[d
         layout = "רקע מטושטש"
     ecfg = cfg.get("editing", {})
     if ecfg.get("burn_subtitles_on_shorts", True):
-        # מעתיקים את הפונט לתיקייה יחסית (נתיב עם C: שובר את הפילטר של ffmpeg בווינדוס)
-        font = Path(ecfg.get("font_file") or Path(__file__).parent / "fonts" / "Rubik.ttf")
-        fonts_dir, font_name = "", "DejaVu Sans"
-        if font.exists():
-            local = out.parent / "_fonts"
-            local.mkdir(exist_ok=True)
-            if not (local / font.name).exists():
-                shutil.copy(font, local / font.name)
-            fonts_dir, font_name = ":fontsdir='_fonts'", font.stem.split("-")[0].split("[")[0]
+        fonts_dir, font_name = subtitle_font(cfg, out.parent)
         ass = out.with_suffix(".ass")
         if write_ass(segments, start, end, ass, cfg, sub_y, font_name):
             vf += f"[v0];[v0]subtitles='{ass.name}'{fonts_dir}"

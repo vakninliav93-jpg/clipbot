@@ -51,7 +51,7 @@ editing:
   burn_subtitles_on_shorts: true
   remove_music: true            # מוצא מוזיקה ברקע ומשאיר רק את הקול של הסטרימר (נגד חסימות זכויות יוצרים)
   weekly_best_of: true          # כל מוצאי שבת: סרטון ארוך מ-10 השורטס שהכי הצליחו בשבוע
-  font_file: ""                 # ריק = Rubik (מצורף לתוכנה)
+  font_file: ""                 # ריק = פונט ברירת המחדל שמצורף לתוכנה
 
 thumbnail:
   use_ai: true                  # Claude בוחר פריים וטקסט + AI גוזר את הסטרימר
