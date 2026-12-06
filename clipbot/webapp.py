@@ -314,6 +314,7 @@ def clips():
                 cid = f"{m.parent.name}/{i}"
                 out.append({**c, "id": cid, "folder": m.parent.name, "index": i, "deleted": True,
                             "can_restore": pipeline_find_source(c, m.parent.name) is not None,
+                            "src_info": _src_info(c, m.parent.name),
                             "restore_status": restore_jobs.get(cid), "story_status": fullstory.jobs.get(cid),
                             "duration": round(c["end_sec"] - c["start_sec"])})
                 continue
@@ -638,6 +639,19 @@ def restore_clip(folder, i):
 @app.get("/api/clips/<folder>/<int:i>/restore")
 def restore_status(folder, i):
     return jsonify(status=restore_jobs.get(f"{folder}/{i}"))
+
+
+def _src_info(c: dict, folder: str) -> str:
+    """אבחון: למה אין הקלטה לשחזור (מוצג בקטן בכרטיס)."""
+    rec = Path(cfg["paths"]["recordings"])
+    d = rec / folder
+    try:
+        files = [f"{f.name}:{f.stat().st_size // 1_000_000}MB" for f in d.iterdir()] if d.is_dir() else []
+        n = sum(1 for x in rec.iterdir() if x.is_dir()) if rec.is_dir() else -1
+    except OSError as e:
+        return f"err {e}"
+    return (f"src={c.get('source') or '-'} | dir={'yes' if d.is_dir() else 'no'} {files[:6]} | "
+            f"recs={n} | rec_root={rec.resolve()}")
 
 
 def pipeline_find_source(c: dict, folder: str):

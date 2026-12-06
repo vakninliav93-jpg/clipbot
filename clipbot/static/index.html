@@ -725,7 +725,7 @@ function trashCard(c) {
     ${c.restore_status && !busy ? `<div class="why" style="color:var(--red)">${esc(c.restore_status.replace(/^error: /, ""))}</div>` : ""}
     <div class="actions">
       ${c.can_restore ? `<button class="btn small primary" id="rs_${c.folder}_${c.index}" onclick="restoreClip('${esc(c.id)}')" ${busy ? "disabled" : ""}>${busy ? "⏳ משחזר..." : "♻️ שחזר"}</button>`
-        : `<span class="why">ההקלטה המלאה כבר נמחקה מהמחשב – אי אפשר לשחזר</span>`}
+        : `<span class="why">ההקלטה המלאה כבר נמחקה מהמחשב – אי אפשר לשחזר</span><div style="direction:ltr;text-align:left;font-size:10px;color:var(--muted);word-break:break-all;width:100%">${esc(c.src_info || "")}</div>`}
       ${c.kind === "short" && c.can_restore ? storyBtn(c) : ""}
     </div></div>`;
 }
