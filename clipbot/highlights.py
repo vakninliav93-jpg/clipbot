@@ -553,6 +553,13 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
                     c["kind"] = "moment"
                 if shorts[n_short:]:
                     log.info("🎞️ %d רגעים טובים נוספים נשמרו לסרטון הרגעים", len(shorts[n_short:]))
+            try:   # שיווק: 6 כותרות לכל קליף → הכי טובה (+ חלופות למבחן A/B), hook, תגיות, תגובה
+                from .packaging import package_clips
+                package_clips(clips, segments, streamer, cfg, slug=meta.get("slug") or folder.name.rsplit("_", 2)[0])
+            except Exception as e:  # noqa: BLE001
+                if account_problem(e):
+                    raise
+                log.warning("שיווק הכותרות נכשל (%s) – ממשיך עם הכותרות הקיימות", e)
             return clips      # גם רשימה ריקה = "לא היה פה שום דבר שווה" (לא ממלאים בכוח)
         except Exception as e:  # noqa: BLE001
             why = account_problem(e)

@@ -231,7 +231,8 @@ def yt_description(c: dict, cfg: dict, manifest: Path) -> str:
     slug = c.get("slug") or manifest.parent.name.rsplit("_", 2)[0]
     credit = cfg["youtube"].get("credit_line", "").format(slug=slug)
     chapters = f"\n\n{c['chapters']}" if c.get("chapters") else ""
-    return f"{c['description']}{chapters}\n\n{credit}\n\n" + " ".join(
+    hook = f"{c['hook']}\n\n" if c.get("hook") and c["hook"] not in c.get("description", "") else ""
+    return f"{hook}{c['description']}{chapters}\n\n{credit}\n\n" + " ".join(
         "#" + t.replace(" ", "") for t in c.get("tags", [])[:5])
 
 

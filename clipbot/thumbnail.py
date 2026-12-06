@@ -96,7 +96,9 @@ AI_PROMPT = """אתה מעצב טאמבניילים ליוטיוב לערוץ ק
 2. כתוב טקסט לטאמבנייל בעברית בשני חלקים, כמו בערוצי הקליפים הגדולים:
    text_top – שורה עליונה קצרה (1–2 מילים, למשל "הצ'אט", "זה היה", "פותח"),
    text_main – המילה/שתיים החזקות שיופיעו ענקיות בפס צבעוני, בדרך כלל עם "!" (למשל "השתגע!", "משוגע!", "תיבות!").
-   ביחד זה משפט קצר ומסקרן. בלי אימוג'י, בלי לחזור על כל הכותרת. הצעה ראשונית: "{text}" – אפשר לשפר.
+   ביחד זה משפט קצר ומסקרן. בלי אימוג'י. הטקסט **משלים** את הכותרת ולא חוזר עליה – הכותרת מספרת מה קרה,
+   הטאמבנייל מראה את הרגש/הרגע (צופה רואה את שניהם ביחד, אז מילים כפולות = מקום מבוזבז).
+   מקסימום 4 מילים בסך הכול – בטלפון טקסט ארוך לא נקרא. הצעה ראשונית: "{text}" – אפשר לשפר.
 4. scene – באנגלית: תיאור של תמונת רקע דרמטית וצבעונית שמסמלת את מה שקורה בקליף, כמו בטאמבניילים
    של ערוצים גדולים (למשל "a glowing treasure chest overflowing with gold coins, cinematic lighting",
    "a GTA-style sports car escaping police cars at night, neon city"). בלי אנשים ובלי טקסט.
@@ -720,10 +722,11 @@ JUDGE_SCHEMA = {
     "type": "object",
     "properties": {
         "best": {"type": "integer"},
+        "second": {"type": "integer"},
         "match": {"type": "integer"},
         "reason": {"type": "string"},
     },
-    "required": ["best", "match", "reason"],
+    "required": ["best", "second", "match", "reason"],
     "additionalProperties": False,
 }
 
@@ -737,13 +740,16 @@ JUDGE_PROMPT = """אתה עורך ראשי של ערוץ קליפים גדול �
 2. בולט בגודל קטן (כמו בטלפון): פנים גדולות עם רגש חזק, טקסט קריא, ניגודיות, לא עמוס.
 3. מסקרן – גורם לרצות ללחוץ ולגלות מה קרה.
 תפסול אפשרות עם פנים חתוכות לא טוב, מטושטשת, עיניים עצומות, או טקסט שלא מתאים.
+בתמונה האחרונה כל האפשרויות מוקטנות לגודל האמיתי בטלפון (כמו ברשימת ההמלצות) – תבדוק שם מה עדיין קריא ובולט.
+second – האפשרות השנייה הכי טובה, ששונה מהראשונה (טקסט או תמונה אחרים) – ננסה אותה אם הסרטון לא יתפוס.
+אם יש רק שתיים – second היא השנייה.
 match – כמה הנבחרת מתאימה לסרטון (1–10). reason – משפט קצר בעברית למה בחרת."""
 
 
-def _judge(cands: list, title: str, about: str, cfg: dict) -> int:
+def _judge(cands: list, title: str, about: str, cfg: dict) -> tuple[int, int | None]:
     """Claude בוחר את הטאמבנייל הכי טוב מבין האפשרויות – גם לפי כמה הוא מושך וגם כמה הוא מתאים לסרטון."""
     if len(cands) < 2 or not os.environ.get("ANTHROPIC_API_KEY"):
-        return 0
+        return 0, (1 if len(cands) > 1 else None)
     try:
         import anthropic
         content = []
@@ -755,6 +761,14 @@ def _judge(cands: list, title: str, about: str, cfg: dict) -> int:
             content.append({"type": "text", "text": f"אפשרות {i} ({c['what']}):"})
             content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                         "data": base64.b64encode(buf.getvalue()).decode()}})
+        strip = Image.new("RGB", (len(cands) * 178 + 10, 112), (15, 15, 15))   # גודל טלפון: 168x94
+        for i, c in enumerate(cands):
+            strip.paste(c["img"].resize((168, 94), Image.LANCZOS), (10 + i * 178, 9))
+        buf = io.BytesIO()
+        strip.save(buf, "JPEG", quality=90)
+        content.append({"type": "text", "text": "כל האפשרויות בגודל של טלפון (משמאל לימין: 0, 1, 2...):"})
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                    "data": base64.b64encode(buf.getvalue()).decode()}})
         content.append({"type": "text", "text": JUDGE_PROMPT.format(n=len(cands), last=len(cands) - 1,
                                                                     title=title, about=about or title)})
         resp = anthropic.Anthropic().beta.messages.create(
@@ -767,11 +781,14 @@ def _judge(cands: list, title: str, about: str, cfg: dict) -> int:
             return 0
         d = json.loads(next(b.text for b in resp.content if b.type == "text"))
         best = d["best"] if 0 <= d["best"] < len(cands) else 0
+        second = d.get("second", -1)
+        if not 0 <= second < len(cands) or second == best:
+            second = next(i for i in range(len(cands)) if i != best)
         log.info("🏆 בחרתי טאמבנייל %d מתוך %d (התאמה לסרטון %s/10): %s", best + 1, len(cands), d["match"], d["reason"])
-        return best
+        return best, second
     except Exception as e:  # noqa: BLE001
         log.warning("בחירת הטאמבנייל הכי טוב נכשלה (%s) – לוקח את הראשון", e)
-        return 0
+        return 0, 1
 
 
 def _ai_full_bg(person_shot: Image.Image, screen: Image.Image | None, design: str, cfg: dict) -> Image.Image | None:
@@ -1145,10 +1162,19 @@ def _make_thumbnail(video: Path, start: float, end: float, text: str, out: Path,
     else:
         add(_style_classic(bg_frame, final_text, cfg, palette[0], badge), "classic", final_text, "רגיל")
 
-    best = cands[_judge(cands, title or text, about, cfg)] if len(cands) > 1 else cands[0]
+    bi, si = _judge(cands, title or text, about, cfg) if len(cands) > 1 else (0, None)
+    best = cands[bi]
     img, style, final_text = best["img"], best["style"], best["text"]
     save_jpeg(img, out)
-    return {"thumbnail_text": final_text, "thumb_style": style, "thumb_ai": bool(ai)}
+    res = {"thumbnail_text": final_text, "thumb_style": style, "thumb_ai": bool(ai)}
+    if si is not None:   # השנייה הכי טובה נשמרת – מבחן A/B ינסה אותה אם הסרטון לא יתפוס
+        alt = out.with_name(out.stem + "_alt.jpg")
+        try:
+            save_jpeg(cands[si]["img"], alt)
+            res["thumbnail_alt"] = str(alt)
+        except OSError:
+            pass
+    return res
 
 
 def save_jpeg(img: Image.Image, out: Path) -> None:

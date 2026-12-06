@@ -808,10 +808,15 @@ def auto_upload_loop() -> None:
             log.warning("סרטון השבוע: %s", e)
         try:  # כל 6 שעות – לומדים מהצפיות בערוץ
             if Path(cfg["youtube"]["token_file"]).exists() and \
-                    time.time() - max((v.get("checked", 0) for v in learning.load().values()), default=0) > 6 * 3600:
+                    time.time() - max((v.get("checked", 0) for v in learning.load().values()), default=0) > 3 * 3600:
                 learning.refresh(cfg)
         except Exception as e:  # noqa: BLE001
             log.debug("עדכון נתוני צפיות נכשל: %s", e)
+        try:  # מבחני A/B לכותרות/טאמבניילים + תגובה מהערוץ מתחת לסרטונים חדשים
+            from . import packaging
+            packaging.run_tests(cfg)
+        except Exception as e:  # noqa: BLE001
+            log.debug("מבחני A/B: %s", e)
         time.sleep(3600)
 
 

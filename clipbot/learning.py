@@ -64,6 +64,8 @@ def refresh(cfg: dict, service=None) -> int:
                     "streamer": c.get("streamer") or c.get("slug", ""),
                     "activity": c.get("activity", ""), "why": c.get("why", ""),
                     "seconds": round(c.get("end_sec", 0) - c.get("start_sec", 0)),
+                    "formula": c.get("title_formula", ""), "ab": c.get("ab", {}),
+                    "thumb_style": c.get("thumb_style", ""), "thumb_text": c.get("thumbnail_text", ""),
                     "checked": time.time(),
                 }
         STATS_FILE.parent.mkdir(exist_ok=True)
@@ -115,3 +117,51 @@ def lessons(streamer: str = "", min_videos: int = 6) -> str:
 def views_of(video_id: str) -> int | None:
     v = load().get(video_id)
     return v["views"] if v else None
+
+
+FORMULA_NAMES = {"curiosity": "סקרנות", "quote": "ציטוט", "outcome": "תוצאה מפתיעה", "reaction": "תגובה",
+                 "conflict": "עימות/דרמה", "stakes": "אתגר/סיכון", "story": "סיפור בשורה"}
+
+
+def _formula_stats() -> dict[str, tuple[float, int, int]]:
+    """לכל נוסחת כותרת: (כמה חזקה ביחס לממוצע בערוץ, כמה סרטונים, ניצחונות במבחני A/B)."""
+    import statistics
+    data = [v for v in load().values() if v.get("public", True) and _age_days(v) >= 1.5]
+    out: dict[str, list] = {}
+    for kind in ("short", "long"):
+        vs = [v for v in data if v.get("kind") == kind]
+        if len(vs) < 6:
+            continue
+        med = statistics.median(_power(v) for v in vs) or 1.0
+        for v in vs:
+            if v.get("formula"):
+                out.setdefault(v["formula"], [[], 0])[0].append(_power(v) / med)
+    for v in data:   # מי ניצח במבחני A/B – הכי אמין, כי זה אותו סרטון בדיוק
+        ab = v.get("ab") or {}
+        if ab.get("winner") in ("a", "b"):
+            win = ab.get("formula_" + ab["winner"])
+            if win:
+                out.setdefault(win, [[], 0])[1] += 1
+    return {f: (statistics.median(r) if r else 1.0, len(r), w) for f, (r, w) in out.items()}
+
+
+def formula_boost() -> dict[str, float]:
+    """מכפיל לבחירת הכותרת: נוסחה שעובדת אצלנו מקבלת עדיפות (בעדינות – עד ±25%)."""
+    boost = {}
+    for f, (rel, n, wins) in _formula_stats().items():
+        if n >= 3 or wins:
+            score = (rel if n >= 3 else 1.0) * (1 + 0.05 * min(wins, 4))
+            boost[f] = max(0.75, min(1.25, score ** 0.5))
+    return boost
+
+
+def formula_report() -> str:
+    rows = []
+    for f, (rel, n, wins) in sorted(_formula_stats().items(), key=lambda x: -x[1][0]):
+        if n >= 3:
+            rows.append(f"- {FORMULA_NAMES.get(f, f)} ({f}): פי {rel:.1f} מהממוצע בערוץ ({n} סרטונים)"
+                        + (f", ניצחה {wins} מבחני A/B" if wins else ""))
+        elif wins:
+            rows.append(f"- {FORMULA_NAMES.get(f, f)} ({f}): ניצחה {wins} מבחני A/B")
+    return ("איך כל סוג כותרת עבד אצלנו:\n" + "\n".join(rows)) if rows else ""
+
