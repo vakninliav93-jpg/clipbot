@@ -314,7 +314,8 @@ def clips():
             if c.get("deleted"):
                 cid = f"{m.parent.name}/{i}"
                 out.append({**c, "id": cid, "folder": m.parent.name, "index": i, "deleted": True,
-                            "can_restore": pipeline_find_source(c, m.parent.name) is not None,
+                            "can_restore": Path(c.get("trash_file") or "").is_file()
+                            or pipeline_find_source(c, m.parent.name) is not None,
                             "src_info": _src_info(c, m.parent.name),
                             "restore_status": restore_jobs.get(cid), "story_status": fullstory.jobs.get(cid),
                             "duration": round(c["end_sec"] - c["start_sec"])})
@@ -596,13 +597,24 @@ def studio_apply(folder, i):
 def delete_clip(folder, i):
     with _manifest_lock:
         m, data = read_manifest(folder)
+        if not 0 <= i < len(data):
+            abort(404)
         c = data[i]
         if f"{folder}/{i}" in pipeline_uploading():
             abort(409, "הקליף באמצע העלאה ליוטיוב – אפשר למחוק אחרי שזה נגמר")
+        # 🗑️ סל מחזור: הקבצים עוברים ל-_trash ונמחקים באמת רק אחרי 7 ימים – שחזור מיידי אם מחקו בטעות
+        trash = m.parent / "_trash"
+        trash.mkdir(exist_ok=True)
         for k in ("file", "thumbnail"):
-            if c.get(k):
-                Path(c[k]).unlink(missing_ok=True)
+            p = Path(c.get(k) or "")
+            if p.is_file():
+                try:
+                    p.replace(trash / p.name)
+                    c[f"trash_{k}"] = str(trash / p.name)
+                except OSError:
+                    p.unlink(missing_ok=True)
         c["deleted"] = True
+        c["deleted_at"] = time.time()
         save_manifest(m, data)
     return jsonify(ok=True)
 
@@ -614,9 +626,21 @@ _restore_lock = threading.Lock()
 @app.post("/api/clips/<folder>/<int:i>/restore")
 def restore_clip(folder, i):
     """♻️ שחזור קליף שנמחק בטעות – חותכים מחדש מההקלטה המלאה."""
-    _, data = read_manifest(folder)
-    if not 0 <= i < len(data) or not data[i].get("deleted"):
-        abort(404)
+    with _manifest_lock:
+        m, data = read_manifest(folder)
+        if not 0 <= i < len(data) or not data[i].get("deleted"):
+            abort(404)
+        c = data[i]
+        if Path(c.get("trash_file") or "").is_file():      # עדיין בסל המחזור – מחזירים מיד
+            for k in ("file", "thumbnail"):
+                t = Path(c.pop(f"trash_{k}", "") or "")
+                if t.is_file() and c.get(k):
+                    t.replace(c[k])
+            c.pop("deleted", None)
+            c.pop("deleted_at", None)
+            save_manifest(m, data)
+            log.info("♻️ שוחזר מסל המחזור: %s", c.get("title", ""))
+            return jsonify(ok=True, instant=True)
     if pipeline_find_source(data[i], folder) is None:
         return jsonify(error="ההקלטה המלאה כבר נמחקה מהמחשב – אי אפשר לשחזר"), 400
     cid = f"{folder}/{i}"

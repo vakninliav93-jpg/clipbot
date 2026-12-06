@@ -381,6 +381,13 @@ class ClipService:
                 self.enqueue(d)
 
     def cleanup_old(self) -> None:
+        week = time.time() - 7 * 86400           # סל המחזור של הקליפים – נמחק באמת אחרי שבוע
+        for t in Path(self.cfg["paths"]["output"]).glob("*/_trash/*"):
+            try:
+                if t.stat().st_mtime < week:
+                    t.unlink()
+            except OSError:
+                pass
         hours = float(self.cfg["watch"].get("delete_recording_after_days", 1)) * 24
         cutoff = time.time() - hours * 3600
         for d in Path(self.cfg["paths"]["recordings"]).iterdir():

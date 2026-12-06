@@ -683,7 +683,7 @@ function clipCard(c) {
 }
 function storyBusy(c) { return c.story_status === "working" || c.story_status === "waiting"; }
 function storyBtn(c) {
-  if (c.story_index != null && !storyBusy(c)) return `<button class="btn small" onclick="gotoClip('${esc(c.folder)}/${c.story_index}')">📺 לסרטון המלא</button>`;
+  if (c.story_index != null && !storyBusy(c) && CLIPS.some(x => x.id === `${c.folder}/${c.story_index}`)) return `<button class="btn small" onclick="gotoClip('${esc(c.folder)}/${c.story_index}')">📺 לסרטון המלא</button>`;
   return `<button class="btn small" id="sb_${c.folder}_${c.index}" onclick="fullStory('${esc(c.id)}')" ${storyBusy(c) ? "disabled" : ""}
     title="Claude ימצא את כל הסיפור מסביב לשורט הזה ויעשה ממנו סרטון ארוך עם פתיח וסיום">${storyBusy(c) ? "⏳ מכין סרטון מלא..." : "📺 סרטון ארוך מהסיפור המלא"}</button>`;
 }
@@ -741,7 +741,8 @@ async function restoreFromFile(id, inp) {
 }
 const restoreWatch = new Set();
 async function restoreClip(id) {
-  try { await api(`/api/clips/${id}/restore`, {}); } catch (e) { return; }
+  let j; try { j = await api(`/api/clips/${id}/restore`, {}); } catch (e) { return; }
+  if (j && j.instant) { toast("♻️✅ הקליפ חזר לרשימה!"); return loadClips(); }
   toast("♻️ משחזר את הקליף מההקלטה המלאה... זה לוקח כמה דקות.");
   watchRestore(id);
 }
@@ -828,7 +829,18 @@ async function saveClip(id) {
   if (thumbText !== c.thumbnail_text) { toast("נשמר ✓ – יוצר טאמבנייל עם הטקסט החדש..."); watchThumb(id); }
 }
 async function uploadClip(id) { await api(`/api/clips/${id}/upload`, {}); toast("מעלה ליוטיוב..."); loadClips(); }
-async function deleteClip(id) { if (confirm("למחוק את הקליפ?")) { await api(`/api/clips/${id}`, undefined, "DELETE"); loadClips(); } }
+async function deleteClip(id) {
+  if (!confirm("למחוק את הקליפ?\n(הוא נשמר 7 ימים ב-🗑️ נמחקו – אפשר להחזיר אותו)")) return;
+  await api(`/api/clips/${id}`, undefined, "DELETE"); await loadClips();
+  toastUndo("🗑️ הקליפ נמחק", () => restoreClip(id));
+}
+function toastUndo(msg, undo) {
+  const t = document.createElement("div");
+  t.style.cssText = "position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:10px 16px;border-radius:12px;z-index:99;display:flex;gap:14px;align-items:center;box-shadow:0 8px 30px #0008";
+  t.innerHTML = `<span>${msg}</span><button class="btn small primary">↩️ בטל</button>`;
+  t.querySelector("button").onclick = () => { t.remove(); undo(); };
+  document.body.appendChild(t); setTimeout(() => t.remove(), 8000);
+}
 
 // ---------- סטודיו טאמבניילים ----------
 let ST = null, stId = null, stSel = null, stTimer = null, stTheme = "dark";
