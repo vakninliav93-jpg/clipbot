@@ -523,7 +523,11 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
     chat = chat_rate(folder / "chat.jsonl", meta.get("started_at", 0), int(total) + 1)
     hype = hype_curve(chat, loud)
     h = cfg["highlights"]
-    if h.get("use_claude", True) and segments:
+    if not segments and h.get("use_claude", True):
+        # אין דיבור בכלל = הסטרימר לא שם (NO SIGNAL / AFK / מסך המתנה). לא בוחרים "עיוור" לפי הצ'אט.
+        log.info("🔇 אין דיבור בקטע הזה – כנראה שהסטרימר לא שם. לא יוצרים ממנו קליפים.")
+        return []
+    if h.get("use_claude", True):
         try:
             text = condensed_transcript(segments, hype)
             # תמונות מהמסך לאורך הלייב (בערך כל 8 דקות, עד 16) – כדי לדעת מה הוא עושה
@@ -594,9 +598,14 @@ def _is_static(video: Path, a: float, b: float) -> bool:
                 imgs.append(np.asarray(Image.open(f).convert("L"), dtype=np.float32))
     if len(imgs) < 4:
         return False
+    stack = np.stack(imgs)
     diffs = [float(np.mean(np.abs(x - y))) for x, y in zip(imgs, imgs[1:])]
-    moving = sum(d > 2.0 for d in diffs)
-    return moving <= 1   # כמעט כל הפריימים זהים
+    if sum(d > 2.0 for d in diffs) <= 1:   # כמעט כל הפריימים זהים
+        return True
+    # NO SIGNAL עם צ'אט/מצלמה קטנה שזזים מעליו: רוב המסך קפוא, רק פינה קטנה זזה
+    moving = float(np.mean(stack.std(axis=0) > 8))      # איזה חלק מהמסך באמת זז
+    dark = float(np.mean(stack.mean(axis=0) < 30))       # איזה חלק מהמסך שחור
+    return moving < 0.10 or (moving < 0.18 and dark > 0.6)
 
 
 def drop_static(clips: list[dict], video: Path) -> list[dict]:
