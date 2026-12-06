@@ -644,6 +644,7 @@ async function loadClips() {
   const c = $("clipCount"); c.style.display = CLIPS.length ? "" : "none"; c.textContent = CLIPS.length;
   renderClips(); renderFeed();
   CLIPS.filter(thumbBusy).forEach(x => watchThumb(x.id));  // ממשיכים לעקוב גם אחרי רענון הדף
+  CLIPS.filter(storyBusy).forEach(x => watchStory(x.id));
 }
 function renderClips() {
   const q = ($("clipSearch").value || "").trim();
@@ -659,7 +660,7 @@ function clipCard(c) {
   return `<div class="card clip" id="clip-${esc(c.id)}">
     <img src="${c.thumb_url || ""}" onclick="playClip('${esc(c.id)}')" title="לחץ לצפייה">
     <div class="meta"><span class="badge">${c.kind === "short" ? "📱 שורט" : "🎬 ארוך"}</span><span class="badge">${fmtDur(c.duration)}</span>
-      <span class="badge">${esc(c.streamer || c.slug || "")}</span>${st}${thumbBadge(c)}</div>
+      <span class="badge">${esc(c.streamer || c.slug || "")}</span>${c.full_story ? `<span class="badge">📺 הסיפור המלא</span>` : ""}${st}${thumbBadge(c)}</div>
     <div class="ttl">${esc(c.title)}</div>
     <div class="why">${esc(c.why)}</div>
     <div class="actions">
@@ -667,9 +668,42 @@ function clipCard(c) {
       <button class="btn small" onclick="editClip('${esc(c.id)}')">✏️ ערוך</button>
       <button class="btn small" id="nt_${c.folder}_${c.index}" onclick="newThumb('${esc(c.id)}')" ${thumbBusy(c) ? "disabled" : ""}>${thumbBusy(c) ? "⏳ יוצר טאמבנייל..." : "🎨 טאמבנייל חדש עם AI"}</button>
       <button class="btn small" onclick="openStudio('${esc(c.id)}')">💬 סטודיו טאמבנייל</button>
+      ${c.kind === "short" ? storyBtn(c) : ""}
       <a class="btn small" href="${c.video_url}" download>הורד</a>
       <button class="btn small danger" onclick="deleteClip('${esc(c.id)}')">מחק</button>
     </div></div>`;
+}
+function storyBusy(c) { return c.story_status === "working" || c.story_status === "waiting"; }
+function storyBtn(c) {
+  if (c.story_index != null && !storyBusy(c)) return `<button class="btn small" onclick="gotoClip('${esc(c.folder)}/${c.story_index}')">📺 לסרטון המלא</button>`;
+  return `<button class="btn small" id="sb_${c.folder}_${c.index}" onclick="fullStory('${esc(c.id)}')" ${storyBusy(c) ? "disabled" : ""}
+    title="Claude ימצא את כל הסיפור מסביב לשורט הזה ויעשה ממנו סרטון ארוך עם פתיח וסיום">${storyBusy(c) ? "⏳ מכין סרטון מלא..." : "📺 סרטון ארוך מהסיפור המלא"}</button>`;
+}
+function gotoClip(id) {
+  openTab("clips"); setTimeout(() => { const el = $("clip-" + id); if (el) { el.scrollIntoView({behavior: "smooth", block: "center"}); el.style.outline = "2px solid var(--green)"; setTimeout(() => el.style.outline = "", 2500); } }, 300);
+}
+const storyWatch = new Set();
+async function fullStory(id) {
+  if (!confirm("📺 Claude יקרא את כל מה שקרה בלייב מסביב לשורט הזה, ימצא איפה הסיפור מתחיל ואיפה הוא נגמר, ויעשה ממנו סרטון ארוך עם פתיח וסיום.\n\nזה לוקח בערך 5–15 דקות. להתחיל?")) return;
+  try { await api(`/api/clips/${id}/story`, {}); } catch (e) { return; }
+  toast("📺 מחפש את הסיפור המלא... אפשר להמשיך לעבוד – תקבל הודעה כשמוכן.");
+  watchStory(id);
+}
+async function watchStory(id) {
+  if (storyWatch.has(id)) return;
+  storyWatch.add(id);
+  const btn = () => $("sb_" + id.replace("/", "_"));
+  try {
+    for (;;) {
+      const b = btn(); if (b) { b.disabled = true; b.textContent = "⏳ מכין סרטון מלא..."; }
+      await new Promise(r => setTimeout(r, 5000));
+      const j = await api(`/api/clips/${id}/story`);
+      if (j.status === "working" || j.status === "waiting") continue;
+      if (j.status && j.status.startsWith("done:")) { toast("📺✅ הסרטון הארוך של הסיפור המלא מוכן!"); await loadClips(); gotoClip(id.split("/")[0] + "/" + j.status.slice(5)); }
+      else if (j.status) { toast("📺 " + j.status.replace(/^error: /, ""), true); const b2 = btn(); if (b2) { b2.disabled = false; b2.textContent = "📺 סרטון ארוך מהסיפור המלא"; } }
+      break;
+    }
+  } finally { storyWatch.delete(id); }
 }
 function clipEditor(c) {
   return `<div class="card clip" id="clip-${esc(c.id)}">

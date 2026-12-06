@@ -19,7 +19,7 @@ from flask import Flask, abort, jsonify, request, send_file
 ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 
-from . import branding, intro, learning, progress, telegram, thumbnail, updater, weekly, youtube
+from . import branding, fullstory, intro, learning, progress, telegram, thumbnail, updater, weekly, youtube
 from . import media as media_mod  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
 from .pipeline import clear_resume, pending_uploads, save_manifest, set_decision, upload_clips, upload_one  # noqa: E402
@@ -316,6 +316,7 @@ def clips():
                         "thumb_url": media_url(c.get("thumbnail")),
                         "duration": c.get("video_sec") or round(c["end_sec"] - c["start_sec"]),
                         "upload_status": uploads.get(cid), "thumb_status": thumb_jobs.get(cid),
+                        "story_status": fullstory.jobs.get(cid),
                         "views": stats.get(c.get("youtube_id") or "", {}).get("views"),
                         "likes": stats.get(c.get("youtube_id") or "", {}).get("likes"),
                         "comments": stats.get(c.get("youtube_id") or "", {}).get("comments"),
@@ -397,6 +398,23 @@ def stats_page():
         top=sorted(vids, key=lambda x: -x["views"])[:12],
         formulas=learning.formula_report(), tests=tests[:30],
         checked=max((v.get("checked", 0) for v in data.values()), default=0))
+
+
+@app.post("/api/clips/<folder>/<int:i>/story")
+def full_story(folder, i):
+    """📺 משורט → סרטון ארוך של כל הסיפור."""
+    _, data = read_manifest(folder)
+    if not 0 <= i < len(data) or data[i].get("kind") != "short":
+        abort(404)
+    if not cfg["highlights"].get("use_claude", True) or not os.environ.get("ANTHROPIC_API_KEY"):
+        return jsonify(error="צריך מפתח של Claude בשביל זה"), 400
+    fullstory.start(cfg, folder, i)
+    return jsonify(ok=True, status=fullstory.jobs.get(f"{folder}/{i}"))
+
+
+@app.get("/api/clips/<folder>/<int:i>/story")
+def full_story_status(folder, i):
+    return jsonify(status=fullstory.jobs.get(f"{folder}/{i}"))
 
 
 @app.get("/api/clips/<folder>/<int:i>/thumb")
