@@ -41,7 +41,63 @@ def channel_logo(cfg: dict) -> Image.Image | None:
             return Image.open(f).convert("RGB")
         except OSError:
             pass
-    return None
+    return _auto_logo(cfg, d)
+
+
+_yt_logo_tried = 0.0
+
+
+def _auto_logo(cfg: dict, d: Path) -> Image.Image | None:
+    """אין לוגו? לוקחים את תמונת הערוץ מיוטיוב (פעם אחת, נשמרת), ואם אין חיבור – לוגו מהשם של הערוץ.
+    ככה לסרטון ארוך תמיד יש פתיח וסיום."""
+    f = d / "auto_logo.png"
+    if f.exists():
+        try:
+            return Image.open(f).convert("RGB")
+        except OSError:
+            pass
+    import time
+    global _yt_logo_tried
+    img, name = None, ""
+    try:
+        if time.time() - _yt_logo_tried > 3600 and Path(cfg["youtube"]["token_file"]).exists():
+            _yt_logo_tried = time.time()
+            import io
+            import urllib.request
+            from .youtube import get_service
+            items = get_service(cfg).channels().list(part="snippet", mine=True).execute().get("items") or []
+            if items:
+                sn = items[0]["snippet"]
+                name = sn.get("title", "")
+                th = sn.get("thumbnails") or {}
+                url = (th.get("high") or th.get("medium") or th.get("default") or {}).get("url")
+                if url:
+                    with urllib.request.urlopen(url, timeout=15) as r:
+                        img = Image.open(io.BytesIO(r.read())).convert("RGB")
+    except Exception as e:  # noqa: BLE001
+        log.debug("auto logo: %s", e)
+    if img is None:
+        name = name or cfg.get("youtube", {}).get("channel_name") or "SwiftClips IL"
+        img = Image.new("RGB", (512, 512), (18, 18, 24))
+        dr = ImageDraw.Draw(img)
+        dr.ellipse((16, 16, 496, 496), fill=(255, 196, 0))
+        dr.ellipse((40, 40, 472, 472), fill=(18, 18, 24))
+        caps = [ch for ch in (name.split() or ["C"])[0] if ch.isupper()]
+        letters = ("".join(caps[:2]) if len(caps) >= 2 else "".join(w[0] for w in name.split()[:2]).upper()) or "C"
+        font = _font(cfg, 220)
+        bb = dr.textbbox((0, 0), letters, font=font)
+        dr.text(((512 - bb[2] - bb[0]) / 2, (512 - bb[3] - bb[1]) / 2), letters, font=font, fill=(255, 196, 0))
+        save = False  # לוגו טקסט – לא שומרים, כדי שבפעם הבאה ננסה שוב את התמונה מיוטיוב
+    else:
+        save = True
+    if save:
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            img.save(f)
+            log.info("🎬 לא היה לוגו – לקחתי את תמונת הערוץ מיוטיוב")
+        except OSError:
+            pass
+    return img
 
 
 def _accent(logo: Image.Image | None) -> tuple:

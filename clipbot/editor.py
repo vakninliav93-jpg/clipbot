@@ -165,6 +165,7 @@ def write_ass(segments: list[dict], start: float, end: float, out: Path, cfg: di
             txt = " ".join(r"{\c&H00D7FF&\fscx118\fscy118}" + x + r"{\r}" if j == k else x
                            for j, x in enumerate(shown))
             ev.append((a, b, txt))
+    # Encoding -1 בסגנון: libass מזהה לבד ימין-לשמאל (עם 1 המילים בעברית יוצאות בסדר הפוך)
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {1920 if wide else 1080}
@@ -173,7 +174,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: K,{font_name},{80 if wide else 86},&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,1,{6 if wide else 7},4,5,40,40,0,1
+Style: K,{font_name},{80 if wide else 86},&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,1,{6 if wide else 7},4,5,40,40,0,-1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
