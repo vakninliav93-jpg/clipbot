@@ -16,7 +16,8 @@ watch:
   poll_seconds: 60              # כל כמה זמן לבדוק אם מישהו עלה ללייב
   stream_quality: "720p60,720p,best"   # 1080p60,best לאיכות מלאה (תופס פי 2 מקום)
   delete_recording_after_days: 1
-  chunk_minutes: 120             # סאבתון: מקליט בחלקים ומעבד כל חלק כשהוא נגמר
+  chunk_minutes: 45              # מקליט בחלקים ומעבד כל חלק כשהוא נגמר (קצר = קליפים מהר יותר)
+  chunk_v2: true
 
 kick:
   # מפתח Pusher של הצ'אט של Kick (ציבורי). אם Kick משנים אותו – לעדכן כאן.
@@ -33,8 +34,8 @@ transcription:
 highlights:
   use_claude: true              # false = בחירה לפי צ'אט+ווליום בלבד (בלי AI)
   claude_model: "claude-opus-5-5"
-  max_long_clips: 3             # כמה סרטונים רגילים מכל לייב
-  max_shorts: 5                 # כמה שורטס מכל לייב
+  max_long_clips: 3             # כמה סרטונים רגילים לכל שעתיים לייב
+  max_shorts: 5                 # כמה שורטס לכל שעתיים לייב
   long_min_sec: 240
   long_max_sec: 1200
   short_min_sec: 20

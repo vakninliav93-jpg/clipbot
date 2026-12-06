@@ -236,15 +236,26 @@ def _ask(cfg: dict, system: str, content: list, schema: dict, effort: str = "med
     return json.loads(next(b.text for b in resp.content if b.type == "text"))
 
 
+def caps(cfg: dict, total_sec: float) -> tuple[int, int]:
+    """המספרים בהגדרות הם "לכל שעתיים לייב". חלק קצר יותר (למשל 45 דק') מקבל פחות בהתאם –
+    כך שקיצור החלקים מביא קליפים מהר יותר, אבל לא יותר קליפים חלשים."""
+    h = cfg["highlights"]
+    f = min(1.0, max(total_sec, 1) / 7200)
+    n_long = max(1, round(h["max_long_clips"] * f)) if h["max_long_clips"] else 0
+    n_short = max(1, round(h["max_shorts"] * f)) if h["max_shorts"] else 0
+    return n_long, n_short
+
+
 def pick_with_claude(transcript_text: str, streamer: str, stream_title: str,
                      total_sec: float, cfg: dict, frames: list | None = None) -> list[dict]:
     h = cfg["highlights"]
+    n_long, n_short = caps(cfg, total_sec)
     user = (
         f"סטרימר: {streamer}\nכותרת הלייב: {stream_title or 'לא ידוע'}\n"
         f"אורך הלייב: {int(total_sec)} שניות\n\n"
-        f"בחר עד {h['max_long_clips']} סרטונים ארוכים "
-        f"({h['long_min_sec']}–{h['long_max_sec']} שניות) "
-        f"ועד {h['max_shorts']} שורטס ({h['short_min_sec']}–{h['short_max_sec']} שניות).\n"
+        f"בחר עד {n_long} סרטונים ארוכים "
+        f"({h['long_min_sec']}–{min(h['long_max_sec'], int(total_sec * 0.6))} שניות) "
+        f"ועד {n_short} שורטס ({h['short_min_sec']}–{h['short_max_sec']} שניות).\n"
         "start_sec/end_sec בשניות מתחילת הלייב.\n\n"
         f"<transcript>\n{transcript_text}\n</transcript>"
     )
@@ -345,7 +356,8 @@ def pick_heuristic(hype: list[float], streamer: str, cfg: dict) -> list[dict]:
     h = cfg["highlights"]
     total = len(hype)
     clips = []
-    for p in find_peaks(hype, h["max_shorts"], min_gap=90):
+    n_long, n_short = caps(cfg, len(hype))
+    for p in find_peaks(hype, n_short, min_gap=90):
         a = max(0, p - 30)
         clips.append({"kind": "short", "start_sec": a, "end_sec": min(total, a + 50),
                       "title": f"{streamer} – רגע מטורף מהלייב 🔥",
@@ -365,7 +377,7 @@ def pick_heuristic(hype: list[float], streamer: str, cfg: dict) -> list[dict]:
         for _, i in sorted(sums, reverse=True):
             if all(abs(i - c) >= win for c in chosen):
                 chosen.append(i)
-            if len(chosen) >= h["max_long_clips"]:
+            if len(chosen) >= n_long:
                 break
         for n, i in enumerate(sorted(chosen), 1):
             clips.append({"kind": "long", "start_sec": i, "end_sec": i + win,
