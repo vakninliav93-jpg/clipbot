@@ -47,6 +47,7 @@ processing:
 
 editing:
   long_intro: {teaser: true, logo: true, like_sub: true}   # פתיח לסרטונים ארוכים
+  long_mode: compilation   # compilation = סרטונים ארוכים מרגעים קצרים ברצף | both | segments (קטע רציף)
   burn_subtitles_on_shorts: true
   remove_music: true            # מוצא מוזיקה ברקע ומשאיר רק את הקול של הסטרימר (נגד חסימות זכויות יוצרים)
   weekly_best_of: true          # כל מוצאי שבת: סרטון ארוך מ-10 השורטס שהכי הצליחו בשבוע
