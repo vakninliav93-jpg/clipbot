@@ -298,7 +298,8 @@ def pre_roll(video_sec: float, start: float, end: float, cfg: dict) -> float:
 
 def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: dict,
                         hype: list[float] | None, streamer: str, title: str,
-                        work: Path | None = None, teaser: list | None = None) -> bool:
+                        work: Path | None = None, teaser: list | None = None,
+                        segments: list | None = None) -> bool:
     """מחזיר True אם הצליח. אם משהו נכשל – מנסה שוב בדרכים בטוחות יותר (במעבד, בלי רגע בעייתי),
     כדי שסרטון ארוך לעולם לא ייצא בלי פתיח וסיום רק בגלל תקלה אחת."""
     st = settings(cfg)
@@ -324,7 +325,7 @@ def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: d
     for i, (mm, cpu) in enumerate(tries):
         cpu_only.on = cpu
         try:
-            if _render_long(video, start, end, out, cfg, st, mm, streamer, title, work):
+            if _render_long(video, start, end, out, cfg, st, mm, streamer, title, work, segments):
                 if i:
                     log.info("🎬 הפתיח הצליח בניסיון %d (%s)", i + 1, "במעבד" + ("" if mm else ", בלי תקציר"))
                 return True
@@ -337,7 +338,8 @@ def cut_long_with_intro(video: Path, start: float, end: float, out: Path, cfg: d
 
 
 def _render_long(video: Path, start: float, end: float, out: Path, cfg: dict, st: dict,
-                 moments: list, streamer: str, title: str, work: Path | None) -> bool:
+                 moments: list, streamer: str, title: str, work: Path | None,
+                 segments: list | None = None) -> bool:
     logo = channel_logo(cfg)
     accent = _accent(logo)
     with tempfile.TemporaryDirectory() as td:
@@ -373,7 +375,14 @@ def _render_long(video: Path, start: float, end: float, out: Path, cfg: dict, st
         a, vt, at = seek_input(video, start, end - start)
         ins += a
         k += 1
-        fc.append(f"[{main}:v]{vt},{NORM}[mv0]")
+        subs = ""
+        if segments:
+            from .editor import long_subs, subtitle_font, write_ass
+            if long_subs(cfg):
+                fdir, fname = subtitle_font(cfg, tmp)
+                if write_ass(segments, start, end, tmp / "subs.ass", cfg, 960, fname, wide=True):
+                    subs = f",subtitles='subs.ass'{fdir}"
+        fc.append(f"[{main}:v]{vt},{NORM}{subs}[mv0]")
         fc.append(f"[{main}:a]{at},{ANORM}[am]")
         vlabel = "mv0"
         if st["like_sub"] and end - start > 30:
@@ -414,7 +423,7 @@ def _render_long(video: Path, start: float, end: float, out: Path, cfg: dict, st
         cmd = ["ffmpeg", "-y", "-loglevel", "error", *ins, "-filter_complex", ";".join(fc),
                "-map", "[v]", "-map", "[a]", *video_encoder(20),
                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=tmp)
         if r.returncode != 0:
             raise RuntimeError((r.stderr or "ffmpeg").strip()[-300:])
     log.info("🎬 נוסף פתיח: תקציר של %d רגעים%s%s%s", len(moments),

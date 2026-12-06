@@ -116,6 +116,29 @@ def build(cfg: dict, slug: str, since: float, streamer: str = "") -> Path | None
         tmp = Path(td)
         ins, fc, parts, k = [], [], [], 0
         first_frame = intro._frame_at(Path(picks[-1]["source"]), picks[-1]["start_sec"] + 2, tmp)
+        # תקציר בהתחלה: 3 השיאים של שלושת הרגעים הכי טובים (הכי חזק אחרון) – ה"הוק" שגורם להישאר
+        from .highlights import hype_for_folder, punch_window
+        for c in picks[-3:]:
+            src = Path(c["source"])
+            try:
+                tr = Path(cfg["paths"]["work"]) / src.parent.name / "transcript.json"
+                segs = json.loads(tr.read_text(encoding="utf-8")) if tr.exists() else []
+                w = punch_window(float(c["start_sec"]), float(c["end_sec"]), hype_for_folder(cfg, src.parent.name),
+                                 segs)
+            except Exception as e:  # noqa: BLE001
+                log.debug("teaser: %s", e)
+                w = None
+            ta, tb = w if w else (float(c["start_sec"]) + 1, min(float(c["end_sec"]), float(c["start_sec"]) + 4.5))
+            tl = tb - ta
+            if tl < 1.5:
+                continue
+            ia, vt, at = seek_input(src, ta, tl)
+            ins += ia
+            fc.append(f"[{k}:v]{vt},{intro.NORM},fade=t=in:st=0:d=0.18:color=white[v{k}]")
+            fc.append(f"[{k}:a]{at},{intro.ANORM},afade=t=in:d=0.06,afade=t=out:st={max(0.0, tl - 0.12):.2f}:d=0.12[a{k}]")
+            parts.append(f"[v{k}][a{k}]")
+            k += 1
+            pos += tl
         if logo is not None:
             iv = intro.render_logo_intro(first_frame or Image.new("RGB", (1920, 1080)), logo,
                                          f"{streamer} | הרגעים הכי מטורפים מהלייב", accent, tmp / "i.mp4", cfg)
@@ -132,7 +155,18 @@ def build(cfg: dict, slug: str, since: float, streamer: str = "") -> Path | None
             ia, vt, at = seek_input(Path(c["source"]), a, ln)
             ins += ia + ["-loop", "1", "-framerate", "30", "-t", "4", "-i", str(lab)]
             v, li = k, k + 1
-            fc.append(f"[{v}:v]{vt},{intro.NORM},fade=t=in:st=0:d=0.25,"
+            subs = ""
+            try:   # כתוביות גדולות לכל רגע (מהתמלול של ההקלטה)
+                from .editor import long_subs, subtitle_font, write_ass
+                tr = Path(cfg["paths"]["work"]) / Path(c["source"]).parent.name / "transcript.json"
+                if long_subs(cfg) and tr.exists():
+                    fdir, fname = subtitle_font(cfg, tmp)
+                    if write_ass(json.loads(tr.read_text(encoding="utf-8")), a, b, tmp / f"s{j}.ass", cfg, 960,
+                                 fname, wide=True):
+                        subs = f",subtitles='s{j}.ass'{fdir}"
+            except Exception as e:  # noqa: BLE001
+                log.debug("subs: %s", e)
+            fc.append(f"[{v}:v]{vt},{intro.NORM}{subs},fade=t=in:st=0:d=0.25,"
                       f"fade=t=out:st={max(0.0, ln - 0.3):.2f}:d=0.3[s{j}];"
                       f"[{li}:v]format=rgba,fade=t=in:st=0.2:d=0.3:alpha=1,fade=t=out:st=3.3:d=0.6:alpha=1[lab{j}];"
                       f"[s{j}][lab{j}]overlay=40:40:eof_action=pass[v{k}]")
@@ -155,7 +189,7 @@ def build(cfg: dict, slug: str, since: float, streamer: str = "") -> Path | None
             try:
                 r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *ins, "-filter_complex", ";".join(fc),
                                     "-map", "[v]", "-map", "[a]", *video_encoder(20), "-c:a", "aac", "-b:a", "160k",
-                                    "-movflags", "+faststart", str(mp4)], capture_output=True, text=True)
+                                    "-movflags", "+faststart", str(mp4)], capture_output=True, text=True, cwd=tmp)
             finally:
                 media.cpu_only.on = False
             if r.returncode == 0:

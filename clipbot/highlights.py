@@ -294,9 +294,13 @@ REVIEW_SCHEMA = {
                        "score": {"type": "integer"}, "reason": {"type": "string"},
                        "what_happens": {"type": "string"}, "title": {"type": "string"},
                        "thumbnail_text": {"type": "string"}, "description": {"type": "string"},
-                       "cut_start": {"type": "number"}, "cut_end": {"type": "number"}},
+                       "cut_start": {"type": "number"}, "cut_end": {"type": "number"},
+                       "teaser": {"type": "array", "items": {
+                           "type": "object",
+                           "properties": {"start": {"type": "number"}, "end": {"type": "number"}},
+                           "required": ["start", "end"], "additionalProperties": False}}},
         "required": ["index", "keep", "score", "reason", "what_happens", "title", "thumbnail_text",
-                     "description", "cut_start", "cut_end"], "additionalProperties": False}}},
+                     "description", "cut_start", "cut_end", "teaser"], "additionalProperties": False}}},
     "required": ["reviews"], "additionalProperties": False,
 }
 
@@ -324,7 +328,12 @@ REVIEW_PROMPT = """אתה העורך הראשי של ערוץ קליפים בי�
   ומסיימים מיד אחרי הפאנץ'/שיא התגובה. כל מה שלא קשור לרגע (הקדמה ארוכה, דיבור על נושא אחר אחרי,
   מעבר לנושא הבא) – בחוץ. שורט טוב הוא 15–40 שניות.
 - בסרטון ארוך: רק אם יש בהתחלה או בסוף חלק משעמם/לא קשור – תחתוך אותו. אחרת cut_start=0 ו-cut_end=אורך הקליף.
-- אף פעם לא באמצע משפט."""
+- אף פעם לא באמצע משפט.
+
+**teaser (רק לסרטון ארוך; בשורט – ריק):** 3–4 רגעים לתקציר בתחילת הסרטון (start/end בשניות מתחילת הקליף).
+זה ה"הוק" – מה שגורם לצופה להישאר. רק רגעי שיא אמיתיים: צעקה, צחוק מתגלגל, משפט מצחיק/מזעזע,
+הרגע שבו משהו מטורף קורה, תגובה חזקה לצ'אט. כל רגע 3–5 שניות, משפט שלם שמובן לבד, בלי לספויל את הסוף.
+אסור: משפטי מעבר, "אוקיי", הסברים, שקט, קריאת שמות, רגעים רגילים. אם אין רגע חזק – פחות רגעים, לא רגעים חלשים."""
 
 
 def review_with_claude(clips: list[dict], segments: list[dict], video: Path, streamer: str,
@@ -366,6 +375,10 @@ def review_with_claude(clips: list[dict], segments: list[dict], video: Path, str
         if r.get("what_happens", "").strip():
             c["activity"] = r["what_happens"].strip()
         _apply_cut(c, r, cfg, segments)
+        if c["kind"] == "long" and r.get("teaser"):
+            a0 = float(c["start_sec"])
+            c["teaser"] = [{"start_sec": a0 + float(t["start"]), "end_sec": a0 + float(t["end"])}
+                           for t in r["teaser"] if float(t["end"]) > float(t["start"])]
         if r["keep"] and c["score"] >= min_score:
             kept.append(c)
         else:
@@ -522,7 +535,7 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
                 if int(c.get("score", 10)) < min_score:
                     log.info("🗑️ לא מספיק מעניין (ציון %s): %s", c.get("score"), c["title"])
             clips = [c for c in clips if int(c.get("score", 10)) >= min_score]
-            clips = validate(clips, total, cfg, segments)
+            clips = drop_static(validate(clips, total, cfg, segments), video)
             log.info("Claude מצא %d קטעים מעניינים – עובר עליהם שוב לבדוק שהם באמת שווים", len(clips))
             try:
                 clips = review_with_claude(clips, segments, video, streamer, cfg)
@@ -531,7 +544,7 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
                     raise
                 log.warning("הבדיקה השנייה נכשלה (%s) – ממשיך עם מה שנבחר", e)
             for c in clips:
-                c["teaser"] = _snap_teaser(c.get("teaser") or [], c, segments)
+                c["teaser"] = pick_teaser(c, segments, hype, c.get("teaser") or [])
             if comp_mode(cfg):   # הכי טובים → שורטס; השאר → רק לסרטון הרגעים
                 _, n_short = caps(cfg, total)
                 shorts = sorted((c for c in clips if c["kind"] == "short"),
@@ -545,12 +558,51 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
             why = account_problem(e)
             if why:
                 raise ClaudeUnavailable(why) from e
-            log.warning("בחירה עם Claude נכשלה (%s) – עובר לבחירה לפי הייפ", e)
-            clips = validate(pick_heuristic(hype, streamer, cfg), total, cfg, segments)
-            if not clips:  # לא לסמן "לא היה מעניין" רק כי הייתה תקלה – ננסה שוב בפעם הבאה
-                raise RuntimeError(f"בחירת הקליפים נכשלה: {e}") from e
-            return clips
-    return validate(pick_heuristic(hype, streamer, cfg), total, cfg, segments)
+            # לא בוחרים "עיוור" לפי צ'אט/ווליום – זה הביא קטעים בלי הסטרימר (NO SIGNAL וכו').
+            # מחכים ומנסים שוב עם Claude.
+            raise RetryLater(f"Claude לא הצליח לבחור קליפים ({str(e)[:120]})") from e
+    clips = validate(pick_heuristic(hype, streamer, cfg), total, cfg, segments)
+    for c in clips:
+        c["heuristic"] = True   # נבחר בלי AI – לא עולה ליוטיוב בלי אישור ידני
+    return drop_static(clips, video)
+
+
+class RetryLater(RuntimeError):
+    """תקלה רגעית בבחירה – מחזירים לתור ומנסים שוב עוד מעט (לא בוחרים בלי AI)."""
+
+
+def _is_static(video: Path, a: float, b: float) -> bool:
+    """מסך קפוא/ריק: "NO SIGNAL", "מיד חוזר", מסך שחור, AFK – כמעט אין שום תזוזה לאורך הקטע."""
+    import numpy as np
+    from PIL import Image
+    n = 8
+    imgs = []
+    with tempfile.TemporaryDirectory() as td:
+        for i in range(n):
+            t = a + (b - a) * (i + 0.5) / n
+            f = Path(td) / f"{i}.jpg"
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(video),
+                            "-frames:v", "1", "-vf", "scale=160:90", str(f)], check=False)
+            if f.exists():
+                imgs.append(np.asarray(Image.open(f).convert("L"), dtype=np.float32))
+    if len(imgs) < 4:
+        return False
+    diffs = [float(np.mean(np.abs(x - y))) for x, y in zip(imgs, imgs[1:])]
+    moving = sum(d > 2.0 for d in diffs)
+    return moving <= 1   # כמעט כל הפריימים זהים
+
+
+def drop_static(clips: list[dict], video: Path) -> list[dict]:
+    out = []
+    for c in clips:
+        try:
+            if _is_static(video, float(c["start_sec"]), float(c["end_sec"])):
+                log.info("🚫 ויתרתי על \"%s\": המסך כמעט לא זז (NO SIGNAL / AFK / מסך המתנה)", c["title"])
+                continue
+        except Exception as e:  # noqa: BLE001
+            log.debug("static check: %s", e)
+        out.append(c)
+    return out
 
 
 CHAPTER_SCHEMA = {
@@ -613,3 +665,66 @@ def _snap_teaser(moments: list[dict], c: dict, segments: list[dict]) -> list[lis
         if all(abs(a - x[0]) > 8 for x in out):
             out.append([round(a, 2), round(min(b, b0), 2)])
     return out[:4]
+
+
+def punch_window(a0: float, b0: float, hype: list[float], segments: list[dict],
+                 length: float = 3.5, exclude: list | None = None) -> list[float] | None:
+    """הרגע הכי "חם" בקטע (הכי רועש / הצ'אט הכי מתפוצץ), מיושר למשפט שלם – לתקציר."""
+    lo, hi = int(a0) + 2, int(b0) - 2
+    if hi - lo < 4:
+        return None
+    best, p = None, None
+    for i in range(lo, min(hi, len(hype))):
+        if exclude and any(abs(i - x) < 20 for x in exclude):
+            continue
+        if best is None or hype[i] > best:
+            best, p = hype[i], i
+    if p is None:
+        return None
+    starts = [s for s in _speech_starts(segments) if p - 4 <= s <= p]
+    a = (starts[-1] - 0.15) if starts else p - 1.5
+    a = max(a0, a)
+    ends = [q for q in _pauses(segments, gap=0.35) if max(a + 2.5, p + 1) <= q <= a + 6]
+    b = (ends[0] + 0.25) if ends else max(a + length, p + 1.5)   # השיא תמיד בפנים
+    return [round(a, 2), round(min(b, b0), 2)]
+
+
+def _heat(t: list[float], hype: list[float]) -> float:
+    w = hype[int(t[0]):int(t[1]) + 1]
+    return max(w) if w else -9.0
+
+
+def pick_teaser(c: dict, segments: list[dict], hype: list[float], proposed: list) -> list[list[float]]:
+    """תקציר חזק: הרגעים ש-Claude הציע, רק אם באמת "חם" בהם (קול/צ'אט). רגע חלש מוחלף בשיא אמיתי.
+    מסודר כך שהרגע הכי חזק בסוף – נגמר ב"וואו"."""
+    if c["kind"] != "long":
+        return []
+    a0, b0 = float(c["start_sec"]), float(c["end_sec"])
+    moments = _snap_teaser(proposed, c, segments)
+    inside = sorted(hype[int(a0):int(b0) + 1]) or [0.0]
+    bar = inside[int(len(inside) * 0.75)]           # חם יותר מ-75% מהקליף
+    good = [m for m in moments if _heat(m, hype) > bar]
+    if len(good) < len(moments):
+        log.info("🎬 תקציר: הורדתי %d רגעים חלשים מהתקציר של \"%s\"", len(moments) - len(good), c.get("title", ""))
+    while len(good) < 3:
+        w = punch_window(a0, b0, hype, segments, exclude=[m[0] for m in good])
+        if not w or _heat(w, hype) <= bar:
+            break
+        good.append(w)
+    good = sorted(good, key=lambda m: _heat(m, hype))[-4:]     # הכי חזק בסוף
+    return good
+
+
+def hype_for_folder(cfg: dict, name: str) -> list[float]:
+    """עקומת ה"חום" (צ'אט + עוצמת קול) של הקלטה – מהקבצים שנשמרו בעיבוד."""
+    work = Path(cfg["paths"]["work"]) / name
+    rec = Path(cfg["paths"]["recordings"]) / name
+    try:
+        loud = json.loads((work / "loudness.json").read_text())
+    except (OSError, ValueError):
+        return []
+    try:
+        meta = json.loads((rec / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = {}
+    return hype_curve(chat_rate(rec / "chat.jsonl", meta.get("started_at", 0), len(loud) + 1), loud)

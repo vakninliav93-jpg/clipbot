@@ -25,6 +25,16 @@ SUB_SCHEMA = {
 
 
 def _fix_lines(lines: list[str], cfg: dict) -> list[str]:
+    """Claude מתקן שגיאות כתיב/תמלול בכתוביות. סרטון ארוך – במנות של 120 שורות (עם הקשר)."""
+    if len(lines) <= 140:
+        return _fix_batch(lines, cfg)
+    out: list[str] = []
+    for i in range(0, len(lines), 120):
+        out += _fix_batch(lines[i:i + 120], cfg)
+    return out
+
+
+def _fix_batch(lines: list[str], cfg: dict) -> list[str]:
     """Claude מתקן שגיאות כתיב/תמלול בכתוביות (אותו מספר שורות, אותו סדר)."""
     import os
     if not lines or not os.environ.get("ANTHROPIC_API_KEY") \
@@ -35,7 +45,7 @@ def _fix_lines(lines: list[str], cfg: dict) -> list[str]:
         names = ", ".join(s.get("display_name", s["slug"]) for s in cfg.get("streamers", []))
         numbered = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(lines))
         prompt = (
-            "אלה כתוביות של קליף קצר מלייב של סטרימר ישראלי, שנוצרו מתמלול אוטומטי ויש בהן שגיאות.\n"
+            "אלה כתוביות של קליף מלייב של סטרימר ישראלי, שנוצרו מתמלול אוטומטי ויש בהן שגיאות.\n"
             "תקן שגיאות כתיב ומילים שתומללו לא נכון, לפי ההקשר של המשפט.\n"
             f"- החזר בדיוק {len(lines)} שורות, באותו סדר. כל שורה מתאימה לשורה המקורית שלה.\n"
             "- אל תוסיף ואל תמחק תוכן, אל תעביר מילים בין שורות, אל תוסיף סימני פיסוק מיותרים.\n"
@@ -46,7 +56,7 @@ def _fix_lines(lines: list[str], cfg: dict) -> list[str]:
         client = anthropic.Anthropic()
         resp = client.beta.messages.create(
             model=cfg.get("highlights", {}).get("claude_model", "claude-opus-5-5"),
-            max_tokens=4000,
+            max_tokens=16000,
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": SUB_SCHEMA}},
@@ -130,12 +140,13 @@ def _ass_time(t: float) -> str:
 
 
 def write_ass(segments: list[dict], start: float, end: float, out: Path, cfg: dict,
-              y: int, font_name: str) -> bool:
-    """כתוביות "קריוקי" כמו בטיקטוק: 2–3 מילים גדולות, המילה שנאמרת עכשיו צהובה וקצת גדלה."""
+              y: int, font_name: str, wide: bool = False) -> bool:
+    """כתוביות "קריוקי" כמו בטיקטוק: 2–3 מילים גדולות, המילה שנאמרת עכשיו צהובה וקצת גדלה.
+    wide=True – לסרטון ארוך לרוחב (1920x1080): עד 4 מילים בשורה, למטה במרכז."""
     words = [w for s in segments for w in s.get("words", []) if start <= w["start"] < end]
     if not words:
         return False
-    groups = _group_words(words)
+    groups = _group_words(words, max_words=4, max_chars=28) if wide else _group_words(words)
     lines = _fix_lines([" ".join(w["word"].strip() for w in g) for g in groups], cfg)
     ev = []
     for gi, (g, line) in enumerate(zip(groups, lines)):
@@ -156,20 +167,38 @@ def write_ass(segments: list[dict], start: float, end: float, out: Path, cfg: di
             ev.append((a, b, txt))
     head = f"""[Script Info]
 ScriptType: v4.00+
-PlayResX: 1080
-PlayResY: 1920
+PlayResX: {1920 if wide else 1080}
+PlayResY: {1080 if wide else 1920}
 WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: K,{font_name},86,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,1,7,4,5,40,40,0,1
+Style: K,{font_name},{80 if wide else 86},&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,1,{6 if wide else 7},4,5,40,40,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    rows = [f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},K,,0,0,0,,{{\\pos(540,{y})}}{t}" for a, b, t in ev]
+    cx = 960 if wide else 540
+    rows = [f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},K,,0,0,0,,{{\\pos({cx},{y})}}{t}" for a, b, t in ev]
     out.write_text(head + "\n".join(rows) + "\n", encoding="utf-8-sig")
     return True
+
+
+def subtitle_font(cfg: dict, folder: Path) -> tuple[str, str]:
+    """מעתיק את הפונט לתיקייה יחסית _fonts (נתיב עם C: שובר את הפילטר של ffmpeg בווינדוס).
+    מחזיר (תוספת לפילטר, שם הפונט)."""
+    font = Path(cfg.get("editing", {}).get("font_file") or Path(__file__).parent / "fonts" / "Rubik.ttf")
+    if not font.exists():
+        return "", "DejaVu Sans"
+    local = folder / "_fonts"
+    local.mkdir(exist_ok=True)
+    if not (local / font.name).exists():
+        shutil.copy(font, local / font.name)
+    return ":fontsdir='_fonts'", font.stem.split("-")[0].split("[")[0]
+
+
+def long_subs(cfg: dict) -> bool:
+    return bool(cfg.get("editing", {}).get("subtitles_on_long", True))
 
 
 def _video_size(video: Path) -> tuple[int, int]:

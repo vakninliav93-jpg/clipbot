@@ -123,7 +123,8 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
             ok = False
             try:
                 ok = intro.cut_long_with_intro(video, c["start_sec"], c["end_sec"], mp4, cfg, hype,
-                                               streamer, c["title"], work, teaser=c.get("teaser"))
+                                               streamer, c["title"], work, teaser=c.get("teaser"),
+                                               segments=segments)
             except Exception as e:  # noqa: BLE001
                 log.warning("הפתיח נכשל (%s) – חותך בלי פתיח", e)
             if not ok:
@@ -292,7 +293,9 @@ def pending_uploads(manifest: Path, cfg: dict | None = None) -> list[int]:
         return []
     idx = [i for i, c in enumerate(clips)
            if not c.get("youtube_id") and not c.get("deleted") and Path(c.get("file") or "").is_file()
-           and c.get("approved") is not False and (not approval or c.get("approved") is True)]
+           and c.get("approved") is not False and (not approval or c.get("approved") is True)
+           and c.get("kind") in ("short", "long")
+           and (not c.get("heuristic") or c.get("approved") is True)]   # נבחר בלי AI → רק באישור ידני
     return sorted(idx, key=lambda i: clips[i]["kind"] != "short")
 
 

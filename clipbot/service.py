@@ -231,6 +231,16 @@ class ClipService:
                     self._cv.notify()
                 self._retry_wake.wait(600)
                 self._retry_wake.clear()
+            except highlights.RetryLater as e:
+                n = self._retries.get(folder.name, 0) + 1
+                self._retries[folder.name] = n
+                if n <= 3:
+                    log.warning("⏳ %s – מנסה שוב את %s בעוד 20 דקות (ניסיון %d מתוך 3)", e, folder.name, n)
+                    threading.Timer(1200, self.enqueue, args=(folder,)).start()
+                else:
+                    log.warning("⛔ %s – ויתרתי על %s אחרי 3 ניסיונות (אפשר לעבד מחדש ידנית)", e, folder.name)
+                    telegram.notify(f"⛔ לא הצלחתי לבחור קליפים מ-{folder.name}: {e}")
+                    self._mark_failed(folder, str(e))
             except Exception as e:  # noqa: BLE001
                 log.exception("עיבוד %s נכשל", folder.name)
                 try:  # מסמנים כדי לא לנסות שוב אוטומטית בכל הפעלה
@@ -242,6 +252,16 @@ class ClipService:
             finally:
                 progress.finish(folder.name)
                 self.processing.discard(folder.name)
+
+    _retries: dict = {}
+
+    def _mark_failed(self, folder: Path, err: str) -> None:
+        try:
+            w = Path(self.cfg["paths"]["work"]) / folder.name
+            w.mkdir(parents=True, exist_ok=True)
+            (w / "failed.json").write_text(json.dumps({"error": err}), encoding="utf-8")
+        except OSError:
+            pass
 
     def _too_short(self, folder: Path) -> bool:
         """קטעים של כמה שניות/דקות (למשל כשההקלטה התחילה מחדש) – לא שווה לעבד."""
