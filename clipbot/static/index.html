@@ -642,7 +642,7 @@ async function deleteRec(name) { if (confirm("למחוק את ההקלטה המ�
 // ---------- קליפים ----------
 async function loadClips() {
   const all = await api("/api/clips");
-  CLIPS = all.filter(c => !c.deleted); TRASH = all.filter(c => c.deleted).reverse();
+  CLIPS = all.filter(c => !c.deleted); TRASH = all.filter(c => c.deleted).sort((a, b) => recStamp(b.folder).localeCompare(recStamp(a.folder)) || b.index - a.index);
   const c = $("clipCount"); c.style.display = CLIPS.length ? "" : "none"; c.textContent = CLIPS.length;
   renderClips(); renderFeed();
   CLIPS.filter(thumbBusy).forEach(x => watchThumb(x.id));  // ממשיכים לעקוב גם אחרי רענון הדף
@@ -713,11 +713,13 @@ async function watchStory(id) {
     }
   } finally { storyWatch.delete(id); }
 }
+function recStamp(folder) { const m = /_(\d{8})_(\d{6})$/.exec(folder || ""); return m ? m[1] + m[2] : ""; }
+function recDate(folder) { const t = recStamp(folder); return t ? `${+t.slice(6, 8)}.${+t.slice(4, 6)} ${t.slice(8, 10)}:${t.slice(10, 12)}` : ""; }
 function trashCard(c) {
   const busy = c.restore_status === "working";
   return `<div class="card clip" id="clip-${esc(c.id)}" style="opacity:.92">
     <div class="meta"><span class="badge">${c.kind === "short" ? "📱 שורט" : "🎬 ארוך"}</span><span class="badge">${fmtDur(c.duration)}</span>
-      <span class="badge">${esc(c.streamer || c.slug || "")}</span><span class="badge live">🗑️ נמחק</span></div>
+      <span class="badge">${esc(c.streamer || c.slug || "")}</span>${recDate(c.folder) ? `<span class="badge">📅 ${recDate(c.folder)}</span>` : ""}<span class="badge live">🗑️ נמחק</span></div>
     <div class="ttl">${esc(c.title)}</div>
     <div class="why">${esc(c.why || c.description || "")}</div>
     ${c.restore_status && !busy ? `<div class="why" style="color:var(--red)">${esc(c.restore_status.replace(/^error: /, ""))}</div>` : ""}

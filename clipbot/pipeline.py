@@ -320,13 +320,26 @@ def upload_clips(manifest: Path, cfg: dict, slug: str = "") -> int:
     return n
 
 
+def find_source(c: dict, folder: str, cfg: dict) -> Path | None:
+    """ההקלטה המלאה של קליף – גם אם הנתיב שנשמר השתנה (תיקייה הועברה / נתיב יחסי)."""
+    src = Path(c.get("source") or "")
+    if src.is_file():
+        return src
+    d = Path(cfg["paths"]["recordings"]) / folder
+    if src.name and (d / src.name).is_file():
+        return d / src.name
+    if d.is_dir():
+        return next((f for f in sorted(d.iterdir()) if f.suffix in (".ts", ".mp4", ".mkv")), None)
+    return None
+
+
 def restore_clip(folder: str, index: int, cfg: dict) -> None:
     """♻️ קליף שנמחק בטעות: חותכים אותו מחדש מההקלטה המלאה (אם היא עוד במחשב), כולל טאמבנייל."""
     manifest = Path(cfg["paths"]["output"]) / folder / "clips.json"
     with manifest_lock:
         c = json.loads(manifest.read_text(encoding="utf-8"))[index]
-    video = Path(c.get("source") or "")
-    if not video.is_file():
+    video = find_source(c, folder, cfg)
+    if video is None:
         raise RuntimeError("ההקלטה המלאה כבר נמחקה מהמחשב – אי אפשר לשחזר את הקליף")
     work = Path(cfg["paths"]["work"]) / folder
     try:

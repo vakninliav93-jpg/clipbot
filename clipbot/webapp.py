@@ -313,7 +313,7 @@ def clips():
             if c.get("deleted"):
                 cid = f"{m.parent.name}/{i}"
                 out.append({**c, "id": cid, "folder": m.parent.name, "index": i, "deleted": True,
-                            "can_restore": Path(c.get("source") or "").is_file(),
+                            "can_restore": pipeline_find_source(c, m.parent.name) is not None,
                             "restore_status": restore_jobs.get(cid), "story_status": fullstory.jobs.get(cid),
                             "duration": round(c["end_sec"] - c["start_sec"])})
                 continue
@@ -615,7 +615,7 @@ def restore_clip(folder, i):
     _, data = read_manifest(folder)
     if not 0 <= i < len(data) or not data[i].get("deleted"):
         abort(404)
-    if not Path(data[i].get("source") or "").is_file():
+    if pipeline_find_source(data[i], folder) is None:
         return jsonify(error="ההקלטה המלאה כבר נמחקה מהמחשב – אי אפשר לשחזר"), 400
     cid = f"{folder}/{i}"
     if restore_jobs.get(cid) == "working":
@@ -638,6 +638,11 @@ def restore_clip(folder, i):
 @app.get("/api/clips/<folder>/<int:i>/restore")
 def restore_status(folder, i):
     return jsonify(status=restore_jobs.get(f"{folder}/{i}"))
+
+
+def pipeline_find_source(c: dict, folder: str):
+    from .pipeline import find_source
+    return find_source(c, folder, cfg)
 
 
 def pipeline_uploading() -> set:
