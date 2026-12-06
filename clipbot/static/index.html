@@ -8,18 +8,37 @@
   :root{
     --bg:#0e0f12; --panel:#17191e; --panel2:#1f2229; --line:#2a2e37;
     --text:#eceef2; --muted:#9097a3; --green:#53fc18; --green-d:#3cc80c;
-    --red:#ff4d5e; --amber:#ffb020; --blue:#4da3ff; --radius:14px;
+    --red:#ff4d5e; --amber:#ffb020; --blue:#4da3ff; --radius:14px; --side:236px;
   }
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,"Segoe UI",Arial,sans-serif}
-  header{display:flex;align-items:center;gap:16px;padding:14px 24px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
-  .logo{font-weight:800;font-size:20px;letter-spacing:.3px}
-  .logo span{color:var(--green)}
-  nav{display:flex;gap:4px;margin-inline-start:24px}
-  nav button{background:none;border:0;color:var(--muted);padding:8px 14px;border-radius:10px;font:inherit;cursor:pointer}
-  nav button.active{background:var(--panel2);color:var(--text)}
+  aside.side{position:fixed;top:0;right:0;bottom:0;width:var(--side);background:#0b0c10;border-left:1px solid var(--line);
+    display:flex;flex-direction:column;padding:18px 12px;z-index:6}
+  .brand{display:flex;align-items:center;gap:10px;padding:4px 10px 22px}
+  .brand .ic{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#7c6cff,#a98bff);display:grid;place-items:center;color:#fff;font-size:15px}
+  .brand b{font-size:19px;font-weight:800;letter-spacing:.5px}
+  .brand small{color:var(--muted);font-size:10px;letter-spacing:3px;margin-inline-start:2px}
+  .side .item{display:flex;align-items:center;gap:12px;width:100%;background:none;border:0;border-right:3px solid transparent;color:#c3c8d2;
+    padding:10px 12px;margin:2px 0;border-radius:10px;font:inherit;font-size:15px;cursor:pointer;text-align:right}
+  .side .item .i{width:22px;text-align:center;font-size:16px}
+  .side .item:hover{background:#15171d}
+  .side .item.active{background:#1a1d26;color:#fff;border-right-color:#7c6cff}
+  .side .item .badge{margin-inline-start:auto;background:#5b4ee6;color:#fff;padding:1px 8px}
+  .side .foot{margin-top:auto;padding:12px 10px 4px;border-top:1px solid var(--line)}
   .spacer{flex:1}
-  main{max-width:1200px;margin:0 auto;padding:24px}
+  main{margin-right:var(--side);padding:24px 28px;max-width:calc(1260px + var(--side))}
+  .ptitle{display:flex;align-items:center;gap:10px;font-size:22px;font-weight:800;margin:0 0 16px}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;margin-bottom:16px}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+  .kpi span{color:var(--muted);font-size:13px} .kpi b{display:block;font-size:24px;margin-top:4px}
+  .feed{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:18px}
+  .fv img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:12px;background:#000;display:block}
+  .fv .t{font-weight:700;margin:8px 0 2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .fv .s{color:var(--muted);font-size:13px}
+  .chatbox{background:#08090b;border:1px solid var(--line);border-radius:var(--radius);padding:12px;height:calc(100vh - 210px);overflow:auto;font-size:14px}
+  .chatbox div{padding:3px 0;border-bottom:1px solid #12141a}
+  .chatbox .u{font-weight:700;margin-inline-end:6px}
+  .bar{height:8px;border-radius:9px;background:var(--panel2);overflow:hidden} .bar i{display:block;height:100%;background:#7c6cff}
   section{display:none} section.active{display:block}
   h2{font-size:17px;margin:28px 0 12px;color:var(--muted);font-weight:600}
   h2:first-child{margin-top:0}
@@ -77,23 +96,27 @@
   .stat b{color:var(--text)}
   ol.steps{padding-inline-start:20px;margin:6px 0;color:var(--muted);font-size:14px}
   ol.steps li{margin:4px 0}
-  @media (max-width:760px){.settings-grid{grid-template-columns:1fr} nav{margin:0} header{flex-wrap:wrap} main{padding:16px}}
+  @media (max-width:860px){.settings-grid{grid-template-columns:1fr} main{margin:0;padding:16px;padding-top:150px}
+    aside.side{bottom:auto;left:0;width:auto;flex-direction:row;flex-wrap:wrap;padding:8px;gap:2px;border-left:0;border-bottom:1px solid var(--line)}
+    .brand{display:none} .side .item{width:auto;padding:7px 10px;font-size:13px} .side .foot{margin:0;border:0;padding:6px}}
 </style>
 </head>
 <body>
-<header>
-  <div class="logo">Clip<span>Bot</span></div>
-  <nav>
-    <button data-tab="home" class="active">ראשי</button>
-    <button data-tab="clips">קליפים <span id="clipCount" class="badge" style="display:none"></span></button>
-    <button data-tab="settings">הגדרות</button>
-  </nav>
-  <div class="spacer"></div>
-  <div class="watch-toggle">
-    <span id="watchLabel" class="hint">המעקב כבוי</span>
+<aside class="side">
+  <div class="brand"><div class="ic">▶</div><div><small>CONTROL</small> <b>CLIPBOT</b></div></div>
+  <button class="item active" data-tab="live"><span class="i">📡</span>חי עכשיו</button>
+  <button class="item" data-tab="clips"><span class="i">🎬</span>טיוטות ופרסום <span id="clipCount" class="badge" style="display:none"></span></button>
+  <button class="item" data-tab="channels"><span class="i">🌐</span>ערוצים</button>
+  <button class="item" data-tab="stats"><span class="i">📈</span>סטטיסטיקות</button>
+  <button class="item" data-tab="chat"><span class="i">💬</span>צ'אט</button>
+  <button class="item" data-tab="feed"><span class="i">📰</span>פיד</button>
+  <button class="item" data-tab="system"><span class="i">⚙️</span>מערכת</button>
+  <button class="item" data-tab="settings"><span class="i">🔧</span>הגדרות</button>
+  <div class="foot watch-toggle">
     <div id="watchSwitch" class="switch" title="הפעל/כבה מעקב והקלטה אוטומטית"></div>
+    <span id="watchLabel" class="hint">המעקב כבוי</span>
   </div>
-</header>
+</aside>
 
 <main>
   <div id="updBanner" class="card" style="display:none;margin-bottom:14px;border-color:var(--green)">
@@ -102,33 +125,87 @@
       <button id="updBtn" class="btn primary" onclick="applyUpdate()">⬇️ עדכן עכשיו</button>
     </div>
   </div>
-  <!-- ראשי -->
-  <section id="home" class="active">
-    <div class="row" style="justify-content:space-between;margin-bottom:12px">
-      <h2 style="margin:0">סטרימרים</h2>
-      <div class="stat"><span>מקום פנוי בדיסק: <b id="disk">-</b></span><span>העלאות שנשארו היום: <b id="quota">-</b></span>
-        <button class="btn small" onclick="api('/api/check',{}).then(()=>toast('בודק מי בלייב...'))">🔄 בדוק עכשיו</button></div>
-    </div>
+  <!-- חי עכשיו -->
+  <section id="live" class="active">
+    <div class="ptitle">📡 חי עכשיו</div>
+    <div id="claudeBox" style="display:none;margin:0 0 12px;padding:12px 14px;border-radius:12px;background:rgba(255,70,70,.14);color:#ff6b6b;font-weight:600;line-height:1.6"></div>
+    <div id="etaBox" style="display:none;margin:0 0 12px;padding:10px 14px;border-radius:12px;background:rgba(255,176,32,.12);color:var(--amber);font-weight:600"></div>
     <div id="streamers" class="grid g-streamers"></div>
-    <div class="card" style="margin-top:14px">
+    <h2>מה קורה עכשיו</h2>
+    <div id="logs" class="logs"></div>
+  </section>
+
+  <!-- ערוצים -->
+  <section id="channels">
+    <div class="ptitle">🌐 ערוצים</div>
+    <div class="card" style="margin-bottom:14px">
       <div class="row">
         <input id="newUrl" placeholder="הדבק קישור לערוץ Kick, למשל https://kick.com/odedsvr" style="direction:ltr;text-align:right">
         <input id="newName" placeholder="שם לתצוגה (למשל: עודד)" style="max-width:220px">
         <button class="btn primary" onclick="addStreamer()">➕ הוסף</button>
       </div>
     </div>
+    <div id="channelList" class="grid g-streamers"></div>
+  </section>
 
+  <!-- סטטיסטיקות -->
+  <section id="stats">
+    <div class="ptitle">📈 סטטיסטיקות</div>
+    <div id="statsBody"><div class="empty">טוען...</div></div>
+  </section>
+
+  <!-- צ'אט -->
+  <section id="chat">
+    <div class="row" style="justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+      <div class="ptitle" style="margin:0">💬 צ'אט</div>
+      <div class="row"><span id="chatRate" class="badge"></span><select id="chatSlug" style="width:auto" onchange="chatReset()"></select></div>
+    </div>
+    <div id="chatBox" class="chatbox"></div>
+  </section>
+
+  <!-- פיד -->
+  <section id="feed">
+    <div class="row" style="justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+      <div class="ptitle" style="margin:0">📰 פיד</div>
+      <div class="filters" style="margin:0" id="feedF">
+        <button class="btn small active" data-ff="all">הכול</button>
+        <button class="btn small" data-ff="short">שורטס</button>
+        <button class="btn small" data-ff="long">ארוכים</button>
+      </div>
+    </div>
+    <div id="feedGrid" class="feed"></div>
+  </section>
+
+  <!-- מערכת -->
+  <section id="system">
+    <div class="ptitle">⚙️ מערכת</div>
+    <div class="kpis">
+      <div class="kpi"><span>מקום פנוי בדיסק</span><b id="disk">-</b></div>
+      <div class="kpi"><span>העלאות שנשארו היום</span><b id="quota">-</b></div>
+      <div class="kpi"><span>גרסה</span><b id="verShort">-</b></div>
+      <div class="kpi"><span>בדיקת לייב</span><b><button class="btn small" onclick="api('/api/check',{}).then(()=>toast('בודק מי בלייב...'))">🔄 בדוק עכשיו</button></b></div>
+    </div>
+    <div class="card" style="margin-bottom:14px">
+      <h2 style="margin-top:0">עדכונים</h2>
+      <div id="verInfo" style="margin-bottom:8px"></div>
+      <label>מאיפה מגיעים העדכונים (קישור GitHub)</label>
+      <input id="s_repo" placeholder="https://github.com/שם/clipbot" style="direction:ltr">
+      <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="s_autoupd" style="width:auto"> לעדכן אוטומטית (התוכנה תתעדכן ותיפתח מחדש לבד)</label>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" onclick="checkUpdate()">🔍 בדוק עדכונים</button>
+        <button class="btn primary" onclick="saveSettings()">💾 שמור</button>
+      </div>
+    </div>
     <h2>הקלטות</h2>
-    <div id="claudeBox" style="display:none;margin:-4px 0 12px;padding:12px 14px;border-radius:12px;background:rgba(255,70,70,.14);color:#ff6b6b;font-weight:600;line-height:1.6"></div>
-    <div id="etaBox" style="display:none;margin:-4px 0 12px;padding:10px 14px;border-radius:12px;background:rgba(255,176,32,.12);color:var(--amber);font-weight:600"></div>
     <div class="card" style="padding:4px 12px"><table><thead><tr><th>הקלטה</th><th>כותרת הלייב</th><th>גודל</th><th>מצב</th><th></th></tr></thead><tbody id="recs"></tbody></table></div>
-
-    <h2>מה קורה עכשיו</h2>
-    <div id="logs" class="logs"></div>
+    <h2>לוג מלא</h2>
+    <div id="logs2" class="logs" style="height:360px"></div>
   </section>
 
   <!-- קליפים -->
   <section id="clips">
+    <div class="ptitle">🎬 טיוטות ופרסום</div>
+    <input id="clipSearch" placeholder="חיפוש כותרת..." style="margin-bottom:12px" oninput="renderClips()">
     <div class="filters">
       <button class="btn small active" data-f="all">הכול</button>
       <button class="btn small" data-f="short">שורטס</button>
@@ -141,6 +218,7 @@
 
   <!-- הגדרות -->
   <section id="settings">
+    <div class="ptitle">🔧 הגדרות</div>
     <div class="settings-grid">
       <div class="card">
         <h2>יוטיוב</h2>
@@ -251,16 +329,6 @@
         </details>
       </div>
 
-      <div class="card">
-        <h2>עדכונים</h2>
-        <div id="verInfo" style="margin-bottom:8px"></div>
-        <label>מאיפה מגיעים העדכונים (קישור GitHub)</label>
-        <input id="s_repo" placeholder="https://github.com/שם/clipbot" style="direction:ltr">
-        <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="s_autoupd" style="width:auto"> לעדכן אוטומטית (התוכנה תתעדכן ותיפתח מחדש לבד)</label>
-        <div class="row" style="margin-top:12px">
-          <button class="btn" onclick="checkUpdate()">🔍 בדוק עדכונים</button>
-        </div>
-      </div>
     </div>
     <div style="margin-top:16px"><button class="btn primary" onclick="saveSettings()">💾 שמור הגדרות</button></div>
   </section>
@@ -287,14 +355,27 @@ function fmtViews(n){ return n >= 1e6 ? (n/1e6).toFixed(1)+"M" : n >= 1e3 ? (n/1
 function fmtDur(s){ s=Math.round(s); return s>=60 ? `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}` : `${s} שנ'`; }
 function since(t){ if(!t) return ""; const m=Math.round((Date.now()/1000-t)/60); return m<60?`${m} דק'`:`${Math.floor(m/60)} שע' ${m%60} דק'`; }
 
-document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
-  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x === b));
-  document.querySelectorAll("section").forEach(s => s.classList.toggle("active", s.id === b.dataset.tab));
-  if (b.dataset.tab === "clips") loadClips();
+let TAB = "live";
+function openTab(tab) {
+  TAB = tab;
+  document.querySelectorAll(".side .item").forEach(x => x.classList.toggle("active", x.dataset.tab === tab));
+  document.querySelectorAll("main > section").forEach(s => s.classList.toggle("active", s.id === tab));
+  try { localStorage.setItem("tab", tab); } catch (e) {}
+  if (tab === "clips" || tab === "feed") loadClips();
+  if (tab === "stats") loadStats();
+  if (tab === "chat") { fillChatSlugs(); pollChat(); }
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll(".side .item").forEach(b => b.onclick = () => openTab(b.dataset.tab));
+let FEEDF = "all";
+document.querySelectorAll("#feedF .btn").forEach(b => b.onclick = () => {
+  FEEDF = b.dataset.ff;
+  document.querySelectorAll("#feedF .btn").forEach(x => x.classList.toggle("active", x === b));
+  renderFeed();
 });
-document.querySelectorAll(".filters .btn").forEach(b => b.onclick = () => {
+document.querySelectorAll("#clips .filters .btn").forEach(b => b.onclick = () => {
   filter = b.dataset.f;
-  document.querySelectorAll(".filters .btn").forEach(x => x.classList.toggle("active", x === b));
+  document.querySelectorAll("#clips .filters .btn").forEach(x => x.classList.toggle("active", x === b));
   renderClips();
 });
 
@@ -311,7 +392,7 @@ async function load() {
   $("disk").textContent = S.disk_free_gb + "GB";
   $("quota").textContent = S.youtube.uploads_left_today;
 
-  $("streamers").innerHTML = S.streamers.map(s => {
+  const card = (s, manage) => {
     let badge = s.live ? `<span class="badge live"><span class="dot pulse"></span>בלייב</span>` : `<span class="badge">לא בלייב</span>`;
     if (s.state === "recording") badge = `<span class="badge rec"><span class="dot pulse"></span>מקליט · ${since(s.since)}</span>`;
     if (s.paused) badge = `<span class="badge proc">⏸ מושהה${s.paused_until ? " עד " + new Date(s.paused_until*1000).toLocaleTimeString("he-IL",{hour:"2-digit",minute:"2-digit"}) : ""}</span>`;
@@ -322,10 +403,14 @@ async function load() {
       <div class="title" title="${esc(s.title)}">${esc(s.title) || "&nbsp;"}</div>
       <div class="row" style="margin-top:10px;justify-content:space-between;flex-wrap:wrap;gap:6px">
         <a class="btn small" href="https://kick.com/${esc(s.slug)}" target="_blank">פתח ב-Kick</a>
+        ${manage ? "" : `<button class="btn small" onclick="openTab('chat');$('chatSlug').value='${esc(s.slug)}';chatReset()">💬 צ'אט</button>`}
         ${s.paused ? `<button class="btn small primary" onclick="resumeRec('${esc(s.slug)}')">▶ המשך להקליט</button>`
           : `<button class="btn small" onclick="pauseRec('${esc(s.slug)}')">⏸ השהה</button>`}
-        <button class="btn small danger" onclick="removeStreamer('${esc(s.slug)}')">הסר</button></div></div>`;
-  }).join("") || `<div class="empty">אין סטרימרים. הוסף למטה 👇</div>`;
+        ${manage ? `<button class="btn small danger" onclick="removeStreamer('${esc(s.slug)}')">הסר</button>` : ""}</div></div>`;
+  };
+  const live = [...S.streamers].sort((a, b) => (b.live || b.state === "recording") - (a.live || a.state === "recording"));
+  $("streamers").innerHTML = live.map(s => card(s, false)).join("") || `<div class="empty">אין סטרימרים. מוסיפים בעמוד "ערוצים".</div>`;
+  $("channelList").innerHTML = S.streamers.map(s => card(s, true)).join("") || `<div class="empty">אין סטרימרים. הוסף למעלה 👆</div>`;
 
   $("recs").innerHTML = S.recordings.map(r => {
     let st = !r.finished ? `<span class="badge rec"><span class="dot pulse"></span>מוקלט עכשיו</span>`
@@ -356,13 +441,17 @@ async function load() {
   const L = $("logs"), atBottom = L.scrollTop + L.clientHeight >= L.scrollHeight - 10;
   L.textContent = S.logs.join("\n");
   if (atBottom) L.scrollTop = L.scrollHeight;
+  const L2 = $("logs2"), atB2 = L2.scrollTop + L2.clientHeight >= L2.scrollHeight - 10;
+  L2.textContent = S.logs.join("\n");
+  if (atB2) L2.scrollTop = L2.scrollHeight;
+  $("verShort").textContent = (S.update || {}).current || "-";
 
   const yt = S.youtube;
   $("ytStatus").innerHTML = yt.connected ? `<span class="badge ok">✓ מחובר ליוטיוב</span>`
     : yt.has_secret ? `<span class="badge proc">הקובץ הועלה – לחץ "התחבר ליוטיוב"</span>` : `<span class="badge">לא מחובר</span>`;
   $("ytSteps").style.display = yt.connected ? "none" : "";
   $("claudeHint").textContent = S.settings.has_claude_key ? "✓ יש מפתח שמור" : "אין מפתח עדיין";
-  if (!document.querySelector("#settings.active") || !$("s_long").value) fillSettings();
+  if (!(TAB === "settings" || TAB === "system") || !$("s_long").value) fillSettings();
   renderUpdate();
 }
 
@@ -485,11 +574,13 @@ async function deleteRec(name) { if (confirm("למחוק את ההקלטה המ�
 async function loadClips() {
   CLIPS = await api("/api/clips");
   const c = $("clipCount"); c.style.display = CLIPS.length ? "" : "none"; c.textContent = CLIPS.length;
-  renderClips();
+  renderClips(); renderFeed();
   CLIPS.filter(thumbBusy).forEach(x => watchThumb(x.id));  // ממשיכים לעקוב גם אחרי רענון הדף
 }
 function renderClips() {
-  const list = CLIPS.filter(c => filter === "all" || c.kind === filter || (filter === "pending" && !c.youtube_id) || (filter === "uploaded" && c.youtube_id));
+  const q = ($("clipSearch").value || "").trim();
+  const list = CLIPS.filter(c => filter === "all" || c.kind === filter || (filter === "pending" && !c.youtube_id) || (filter === "uploaded" && c.youtube_id))
+    .filter(c => !q || (c.title || "").includes(q) || (c.streamer || "").includes(q));
   $("clipGrid").innerHTML = list.map(c => editing.has(c.id) ? clipEditor(c) : clipCard(c)).join("")
     || `<div class="empty">אין קליפים עדיין. הם יופיעו כאן אחרי שלייב יוקלט ויעובד.</div>`;
 }
@@ -581,9 +672,97 @@ async function saveClip(id) {
 async function uploadClip(id) { await api(`/api/clips/${id}/upload`, {}); toast("מעלה ליוטיוב..."); loadClips(); }
 async function deleteClip(id) { if (confirm("למחוק את הקליפ?")) { await api(`/api/clips/${id}`, undefined, "DELETE"); loadClips(); } }
 
-load(); loadClips();
+// ---------- פיד ----------
+function ago(iso) {
+  if (!iso) return "";
+  const m = (Date.now() - new Date(iso).getTime()) / 60000;
+  return m < 60 ? `לפני ${Math.max(1, Math.round(m))} דק'` : m < 1440 ? `לפני ${Math.round(m / 60)} שע'` : `לפני ${Math.round(m / 1440)} ימים`;
+}
+function abBadge(ab) {
+  if (!ab || !ab.stage) return "";
+  if (ab.stage === 1) return `<span class="badge proc">🔁 בודק כותרת חלופית</span>`;
+  if (ab.stage === 9) return `<span class="badge ok">✓ ביצועים טובים</span>`;
+  if (ab.winner) return `<span class="badge ok">🏆 ${ab.winner === "b" ? "הכותרת החדשה ניצחה" : "המקורית ניצחה"}</span>`;
+  return "";
+}
+function renderFeed() {
+  const up = CLIPS.filter(c => c.youtube_id && (FEEDF === "all" || c.kind === FEEDF))
+    .sort((a, b) => (b.published || "").localeCompare(a.published || ""));
+  $("feedGrid").innerHTML = up.map(c => `<a class="fv" href="https://youtu.be/${esc(c.youtube_id)}" target="_blank" style="color:inherit;text-decoration:none">
+      <img src="${c.thumb_url || ""}" loading="lazy">
+      <div class="t">${esc(c.title)}</div>
+      <div class="s">${esc(c.streamer || "")} · ${c.views != null ? "👁️ " + fmtViews(c.views) : "עוד אין נתונים"}${c.likes ? " · 👍 " + fmtViews(c.likes) : ""}${c.comments ? " · 💬 " + c.comments : ""}</div>
+      <div class="s">${c.kind === "short" ? "📱 שורט" : "🎬 ארוך"} · ${c.published ? ago(c.published) : "מתוזמן / עוד לא פורסם"} ${c.public === false ? "· 🔒 פרטי" : ""}</div>
+      <div class="meta" style="margin-top:6px">${abBadge(c.ab)}</div></a>`).join("")
+    || `<div class="empty">עוד לא עלו סרטונים ליוטיוב. כשיעלו – הם יופיעו כאן עם הצפיות שלהם.</div>`;
+}
+
+// ---------- סטטיסטיקות ----------
+async function loadStats() {
+  const d = await api("/api/stats"), t = d.totals;
+  const maxV = Math.max(1, ...d.streamers.map(x => x.views));
+  const testRow = x => `<tr><td>${esc(x.ab.title_a || "")}</td><td>${esc(x.ab.title_b || "")}</td><td>${
+    x.ab.stage === 1 ? "בודק..." : x.ab.winner === "b" ? "🏆 החדשה" : x.ab.winner === "a" ? "🏆 המקורית" : "-"}</td></tr>`;
+  $("statsBody").innerHTML = !t.videos ? `<div class="empty">עוד אין נתונים. אחרי שסרטונים יעלו ליוטיוב, המערכת מושכת את הצפיות כל 3 שעות.</div>` : `
+    <div class="kpis">
+      <div class="kpi"><span>סרטונים בערוץ</span><b>${t.videos}</b></div>
+      <div class="kpi"><span>צפיות</span><b>${fmtViews(t.views)}</b></div>
+      <div class="kpi"><span>לייקים</span><b>${fmtViews(t.likes)}</b></div>
+      <div class="kpi"><span>תגובות</span><b>${fmtViews(t.comments)}</b></div>
+      <div class="kpi"><span>השבוע</span><b>${d.week_videos} סרטונים</b></div>
+      <div class="kpi"><span>שורטס / ארוכים</span><b>${fmtViews(d.kinds.short.views)} / ${fmtViews(d.kinds.long.views)}</b></div>
+    </div>
+    <div class="settings-grid">
+      <div class="card"><h2 style="margin-top:0">צפיות לפי סטרימר</h2>
+        ${d.streamers.map(x => `<div style="margin:10px 0"><div class="row" style="justify-content:space-between"><b>${esc(x.name)}</b>
+          <span class="hint">${x.videos} סרטונים · 👁️ ${fmtViews(x.views)}</span></div><div class="bar"><i style="width:${100 * x.views / maxV}%"></i></div></div>`).join("")}</div>
+      <div class="card"><h2 style="margin-top:0">מה עובד בכותרות</h2>
+        <div style="white-space:pre-line;line-height:1.8">${esc(d.formulas) || '<span class="hint">צריך עוד כמה סרטונים עם הכותרות החדשות כדי לדעת.</span>'}</div>
+        ${d.tests.length ? `<h2>מבחני A/B</h2><table><thead><tr><th>כותרת מקורית</th><th>כותרת חלופית</th><th>תוצאה</th></tr></thead><tbody>${d.tests.map(testRow).join("")}</tbody></table>` : ""}
+      </div>
+    </div>
+    <h2>הכי נצפים</h2>
+    <div class="feed">${d.top.map(x => `<a class="fv" href="https://youtu.be/${esc(x.id)}" target="_blank" style="color:inherit;text-decoration:none">
+      <img src="${x.thumb_url || ""}" loading="lazy"><div class="t">${esc(x.title)}</div>
+      <div class="s">${esc(x.streamer)} · 👁️ ${fmtViews(x.views)} · 👍 ${fmtViews(x.likes)} · ${ago(x.published)}</div></a>`).join("")}</div>
+    <div class="hint" style="margin-top:12px">עודכן ${d.checked ? new Date(d.checked * 1000).toLocaleString("he-IL") : "-"}</div>`;
+}
+
+// ---------- צ'אט ----------
+let chatAfter = 0, chatTimer = null;
+function fillChatSlugs() {
+  const sel = $("chatSlug"), cur = sel.value;
+  sel.innerHTML = S ? S.streamers.map(x => `<option value="${esc(x.slug)}">${esc(x.display_name)}${x.live ? " 🔴" : ""}</option>`).join("") : "";
+  if (cur) sel.value = cur;
+  else if (S) { const l = S.streamers.find(x => x.live || x.state === "recording"); if (l) sel.value = l.slug; }
+}
+function chatReset() { chatAfter = 0; $("chatBox").innerHTML = ""; pollChat(); }
+const userColor = u => `hsl(${[...u].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) % 360},70%,65%)`;
+async function pollChat() {
+  clearTimeout(chatTimer);
+  if (TAB !== "chat") return;
+  const slug = $("chatSlug").value;
+  if (slug) {
+    try {
+      const d = await api(`/api/chat/${slug}?after=${chatAfter}`);
+      const B = $("chatBox"), atBottom = B.scrollTop + B.clientHeight >= B.scrollHeight - 20;
+      if (!d.folder && !B.innerHTML) B.innerHTML = `<div class="empty">עוד אין צ'אט מוקלט לסטרימר הזה. הוא יופיע כאן כשהוא בלייב.</div>`;
+      if (d.messages.length && B.querySelector(".empty")) B.innerHTML = "";
+      B.insertAdjacentHTML("beforeend", d.messages.map(m => `<div><span class="u" style="color:${userColor(m.user || "?")}"><bdi>${esc(m.user)}</bdi>:</span> ${esc(m.text)}</div>`).join(""));
+      if (d.messages.length) chatAfter = d.messages[d.messages.length - 1].t;
+      while (B.children.length > 400) B.removeChild(B.firstChild);
+      if (atBottom) B.scrollTop = B.scrollHeight;
+      $("chatRate").textContent = d.live ? `🔴 ${d.rate} הודעות בדקה` : (d.folder ? "הלייב נגמר – ההודעות האחרונות" : "");
+      $("chatRate").className = "badge" + (d.live ? " live" : "");
+    } catch (e) {}
+  }
+  chatTimer = setTimeout(pollChat, 2500);
+}
+
+load().then(() => { let t = "live"; try { t = localStorage.getItem("tab") || "live"; } catch (e) {} if ($(t)) openTab(t); });
+loadClips();
 setInterval(load, 4000);
-setInterval(() => { if (document.querySelector("#clips.active") && !editing.size) loadClips(); }, 8000);
+setInterval(() => { if ((TAB === "clips" || TAB === "feed") && !editing.size) loadClips(); }, 8000);
 </script>
 </body>
 </html>

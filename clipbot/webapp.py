@@ -10,6 +10,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -314,8 +315,87 @@ def clips():
                         "thumb_url": media_url(c.get("thumbnail")),
                         "duration": c.get("video_sec") or round(c["end_sec"] - c["start_sec"]),
                         "upload_status": uploads.get(cid), "thumb_status": thumb_jobs.get(cid),
-                        "views": stats.get(c.get("youtube_id") or "", {}).get("views")})
+                        "views": stats.get(c.get("youtube_id") or "", {}).get("views"),
+                        "likes": stats.get(c.get("youtube_id") or "", {}).get("likes"),
+                        "comments": stats.get(c.get("youtube_id") or "", {}).get("comments"),
+                        "published": stats.get(c.get("youtube_id") or "", {}).get("published"),
+                        "public": stats.get(c.get("youtube_id") or "", {}).get("public")})
     return jsonify(out)
+
+
+@app.get("/api/chat/<slug>")
+def chat_feed(slug):
+    """הצ'אט של הלייב האחרון של הסטרימר (מההקלטה) – ההודעות האחרונות + כמה הודעות בדקה."""
+    after = float(request.args.get("after", 0) or 0)
+    rec = Path(cfg["paths"]["recordings"])
+    dirs = sorted((d for d in rec.glob(f"{slug}_*") if (d / "chat.jsonl").exists()), reverse=True)
+    if not dirs:
+        return jsonify(messages=[], rate=0, folder=None)
+    f = dirs[0] / "chat.jsonl"
+    try:
+        with f.open("rb") as fh:
+            start = max(0, f.stat().st_size - 200_000)
+            fh.seek(start)
+            lines = fh.read().decode("utf-8", "ignore").splitlines()[1 if start else 0:]   # שורה חתוכה בהתחלה
+    except OSError:
+        return jsonify(messages=[], rate=0, folder=dirs[0].name)
+    msgs = []
+    for ln in lines:
+        try:
+            msgs.append(json.loads(ln))
+        except ValueError:
+            continue
+    now = time.time()
+    rate = sum(1 for m in msgs if now - m.get("t", 0) <= 60)
+    return jsonify(messages=[m for m in msgs if m.get("t", 0) > after][-200:], rate=rate,
+                   folder=dirs[0].name, live=now - os.path.getmtime(f) < 120)
+
+
+@app.get("/api/stats")
+def stats_page():
+    """סטטיסטיקות מהערוץ: סיכום, לפי סטרימר, הכי נצפים, סוגי כותרות ומבחני A/B."""
+    data = learning.load()
+    clips_by_id = {}
+    for m in manifests():
+        try:
+            for i, c in enumerate(json.loads(m.read_text(encoding="utf-8"))):
+                if c.get("youtube_id"):
+                    clips_by_id[c["youtube_id"]] = (m.parent.name, i, c)
+        except (OSError, ValueError):
+            continue
+    vids = []
+    for vid, v in data.items():
+        folder, i, c = clips_by_id.get(vid, (None, None, {}))
+        vids.append({"id": vid, "title": c.get("title") or v.get("title", ""), "kind": v.get("kind", ""),
+                     "streamer": v.get("streamer", ""), "views": v.get("views", 0), "likes": v.get("likes", 0),
+                     "comments": v.get("comments", 0), "published": v.get("published", ""),
+                     "formula": v.get("formula", ""), "thumb_url": media_url(c.get("thumbnail")),
+                     "ab": c.get("ab") or {}, "public": v.get("public", True)})
+    tot = {k: sum(x[k] for x in vids) for k in ("views", "likes", "comments")}
+    tot["videos"] = len(vids)
+    week = time.time() - 7 * 86400
+
+    def ts(x):
+        try:
+            return datetime.fromisoformat(x["published"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, ValueError):
+            return 0
+    by = {}
+    for x in vids:
+        b = by.setdefault(x["streamer"] or "?", {"name": x["streamer"] or "?", "videos": 0, "views": 0, "likes": 0})
+        b["videos"] += 1
+        b["views"] += x["views"]
+        b["likes"] += x["likes"]
+    kinds = {k: {"videos": sum(1 for x in vids if x["kind"] == k),
+                 "views": sum(x["views"] for x in vids if x["kind"] == k)} for k in ("short", "long")}
+    tests = [x for x in vids if x["ab"].get("stage", 0) in (1, 2, 3)]
+    return jsonify(
+        totals=tot, week_videos=sum(1 for x in vids if ts(x) >= week),
+        week_views=sum(x["views"] for x in vids if ts(x) >= week),
+        streamers=sorted(by.values(), key=lambda b: -b["views"]), kinds=kinds,
+        top=sorted(vids, key=lambda x: -x["views"])[:12],
+        formulas=learning.formula_report(), tests=tests[:30],
+        checked=max((v.get("checked", 0) for v in data.values()), default=0))
 
 
 @app.get("/api/clips/<folder>/<int:i>/thumb")
