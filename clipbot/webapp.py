@@ -134,6 +134,8 @@ def state():
                           "title": st.get("title", ""), "since": st.get("since"),
                           "checked": st.get("checked"),
                           "paused": service.is_paused(s["slug"]),
+                          "record_limit": service.record_limit(s["slug"]),
+                          "done_live": s["slug"] in service.done_live,
                           "paused_until": (None if service.paused.get(s["slug"]) in (None, float("inf"))
                                            else service.paused[s["slug"]])})
     recs = []
@@ -270,6 +272,18 @@ def remove_streamer(slug):
 @app.post("/api/streamers/<slug>/pause")
 def pause_streamer(slug):
     service.pause(slug, float(request.json.get("hours", 0)))
+    return jsonify(ok=True)
+
+
+@app.post("/api/streamers/<slug>/limit")
+def streamer_limit(slug):
+    """⏱️ כמה דקות להקליט מכל לייב (0 = עד שהלייב נגמר)."""
+    s = next((x for x in cfg["streamers"] if x["slug"] == slug), None)
+    if not s:
+        abort(404)
+    s["max_record_min"] = max(0, min(24 * 60, int(float((request.json or {}).get("minutes") or 0))))
+    save_config()
+    log.info("⏱️ %s: %s", slug, f"מקליט {s['max_record_min']} דקות מכל לייב" if s["max_record_min"] else "מקליט עד סוף הלייב")
     return jsonify(ok=True)
 
 

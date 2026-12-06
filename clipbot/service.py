@@ -105,6 +105,7 @@ class ClipService:
         self._retry_wake = threading.Event()    # "נסה שוב עכשיו" (למשל אחרי שהוסיפו קרדיט)
         self.procs: dict = {}               # slug -> תהליך ההקלטה
         self.paused: dict[str, float] = self._load_paused()  # slug -> עד מתי מושהה (inf = עד שממשיכים ידנית)
+        self.done_live: set[str] = self._load_done()   # ⏱️ הגיע לזמן ההקלטה שבחרו – לא מקליטים עד שהלייב נגמר
         self._pending: list[Path] = []       # תור עיבוד הוגן (ראה _next)
         self._urgent: list[Path] = []        # מה שהמשתמש ביקש ידנית – קודם
         self._last_done: dict[str, float] = {}
@@ -152,6 +153,11 @@ class ClipService:
             live, info = kick.is_live(slug)
             title = ((info or {}).get("livestream") or {}).get("session_title", "") if info else ""
             self._set(slug, live=live, title=title, checked=time.time())
+            if slug in self.done_live:
+                if live:
+                    continue           # כבר הקלטנו מהלייב הזה כמה שביקשו
+                self.done_live.discard(slug)    # הלייב נגמר – בלייב הבא מקליטים שוב
+                self._save_done()
             if live and self.running and not self.is_paused(slug):
                 # אם נשארה הקלטה "יתומה" של אותו סטרימר מהפעלה קודמת – עוצרים אותה לפני שמתחילים חדשה
                 kill_orphan_recordings(self.cfg, slug, keep={p.pid for p in self.procs.values() if p})
@@ -173,9 +179,11 @@ class ClipService:
     def _handle(self, slug: str, info: dict | None) -> None:
         started = time.time()
         self._live_since[slug] = started
+        threading.Thread(target=self._limit_watch, args=(slug, started), daemon=True).start()
         try:
             recorder.record_stream(slug, info, self.cfg, self.procs, on_chunk=self._on_chunk,
-                                   should_stop=lambda: self._stopping or self.is_paused(slug))
+                                   should_stop=lambda: self._stopping or self.is_paused(slug)
+                                   or slug in self.done_live)
         except Exception:  # noqa: BLE001
             log.exception("שגיאה בהקלטה של %s", slug)
         finally:
@@ -206,6 +214,40 @@ class ClipService:
         with self._cv:
             names = set(self.queued) | set(self.processing) | {f.name for f in self._pending + self._urgent}
         return any(self._slug_of(Path(n)) == slug for n in names)
+
+    # ---------- ⏱️ כמה זמן להקליט מכל לייב ----------
+    def record_limit(self, slug: str) -> int:
+        """דקות (0 = בלי הגבלה)."""
+        s = next((x for x in self.cfg["streamers"] if x["slug"] == slug), {})
+        return int(s.get("max_record_min") or 0)
+
+    def _limit_watch(self, slug: str, started: float) -> None:
+        while self.status.get(slug, {}).get("state") == "recording" and self._live_since.get(slug) == started:
+            lim = self.record_limit(slug)
+            if lim and time.time() - started >= lim * 60:
+                self.done_live.add(slug)
+                self._save_done()
+                proc = self.procs.get(slug)
+                if proc and proc.poll() is None:
+                    kill_tree(proc.pid)
+                log.info("⏱️ %s: הוקלטו %d דקות כמו שביקשת – עוצר ומתחיל לערוך קליפים", slug, lim)
+                return
+            time.sleep(10)
+
+    _DONE_FILE = Path(__file__).resolve().parent.parent / "data" / "rec_done.json"
+
+    def _load_done(self) -> set[str]:
+        try:
+            return set(json.loads(self._DONE_FILE.read_text()))
+        except (OSError, ValueError):
+            return set()
+
+    def _save_done(self) -> None:
+        try:
+            self._DONE_FILE.parent.mkdir(exist_ok=True)
+            self._DONE_FILE.write_text(json.dumps(sorted(self.done_live)))
+        except OSError:
+            pass
 
     # ---------- השהיה (נשמרת בקובץ – כדי שלא תישכח אחרי עדכון/הפעלה מחדש) ----------
     _PAUSED_FILE = Path(__file__).resolve().parent.parent / "data" / "paused.json"
@@ -238,6 +280,9 @@ class ClipService:
     def resume(self, slug: str) -> None:
         self.paused.pop(slug, None)
         self._save_paused()
+        if slug in self.done_live:          # "הקלט שוב" אחרי שנגמר הזמן
+            self.done_live.discard(slug)
+            self._save_done()
         log.info("▶️ %s חזר למעקב", slug)
         threading.Thread(target=self.check_all, daemon=True).start()
 

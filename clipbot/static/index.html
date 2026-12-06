@@ -111,6 +111,7 @@
   .clip .why{color:var(--muted);font-size:13px}
   .clip .actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
   .empty{color:var(--muted);text-align:center;padding:40px}
+  select.lim{width:auto;padding:5px 8px;font-size:12.5px;border-radius:9px}
   .filters{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
   .filters .btn.active{border-color:var(--green);color:var(--green)}
   .settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
@@ -462,7 +463,8 @@ async function load() {
 
   const card = (s, manage) => {
     let badge = s.live ? `<span class="badge live"><span class="dot pulse"></span>בלייב</span>` : `<span class="badge">לא בלייב</span>`;
-    if (s.state === "recording") badge = `<span class="badge rec"><span class="dot pulse"></span>מקליט · ${since(s.since)}</span>`;
+    if (s.state === "recording") badge = `<span class="badge rec"><span class="dot pulse"></span>מקליט · ${since(s.since)}${s.record_limit && s.since ? ` · נשאר ${fmtLeft(s.since + s.record_limit * 60 - Date.now() / 1000)}` : ""}</span>`;
+    if (s.done_live && s.state !== "recording") badge = `<span class="badge proc">⏱️ סיים להקליט – עורך קליפים</span>`;
     if (s.paused) badge = `<span class="badge proc">⏸ מושהה${s.paused_until ? " עד " + new Date(s.paused_until*1000).toLocaleTimeString("he-IL",{hour:"2-digit",minute:"2-digit"}) : ""}</span>`;
     if (s.state === "processing") badge = `<span class="badge proc"><span class="dot pulse"></span>מעבד קליפים</span>`;
     return `<div class="card streamer">
@@ -472,13 +474,21 @@ async function load() {
       <div class="row" style="margin-top:10px;justify-content:space-between;flex-wrap:wrap;gap:6px">
         <a class="btn small" href="https://kick.com/${esc(s.slug)}" target="_blank">פתח ב-Kick</a>
         ${manage ? "" : `<button class="btn small" onclick="openTab('chat');$('chatSlug').value='${esc(s.slug)}';chatReset()">💬 צ'אט</button>`}
+        <select class="lim" title="כמה זמן להקליט מכל לייב – כשהזמן נגמר ההקלטה נעצרת והקליפים מתחילים להיערך" onchange="this.blur();setLimit('${esc(s.slug)}', this.value)">
+          ${[[0, "⏱️ עד סוף הלייב"], [30, "⏱️ 30 דקות"], [60, "⏱️ שעה"], [90, "⏱️ שעה וחצי"], [120, "⏱️ שעתיים"], [180, "⏱️ 3 שעות"], [240, "⏱️ 4 שעות"], [360, "⏱️ 6 שעות"]]
+            .concat([[0, ""], [30, ""], [60, ""], [90, ""], [120, ""], [180, ""], [240, ""], [360, ""]].some(o => o[0] === (s.record_limit || 0)) ? [] : [[s.record_limit, `⏱️ ${s.record_limit} דקות`]])
+            .filter(o => o[1]).map(o => `<option value="${o[0]}" ${o[0] === (s.record_limit || 0) ? "selected" : ""}>${o[1]}</option>`).join("")}
+          <option value="custom">⏱️ זמן אחר...</option></select>
+        ${s.done_live && s.state !== "recording" && s.live ? `<button class="btn small primary" onclick="resumeRec('${esc(s.slug)}')">🔴 הקלט שוב</button>` : ""}
         ${s.paused ? `<button class="btn small primary" onclick="resumeRec('${esc(s.slug)}')">▶ המשך להקליט</button>`
           : `<button class="btn small" onclick="pauseRec('${esc(s.slug)}')">⏸ השהה</button>`}
         ${manage ? `<button class="btn small danger" onclick="removeStreamer('${esc(s.slug)}')">הסר</button>` : ""}</div></div>`;
   };
   const live = [...S.streamers].sort((a, b) => (b.live || b.state === "recording") - (a.live || a.state === "recording"));
-  $("streamers").innerHTML = live.map(s => card(s, false)).join("") || `<div class="empty">אין סטרימרים. מוסיפים בעמוד "ערוצים".</div>`;
-  $("channelList").innerHTML = S.streamers.map(s => card(s, true)).join("") || `<div class="empty">אין סטרימרים. הוסף למעלה 👆</div>`;
+  if (!(document.activeElement && document.activeElement.classList.contains("lim"))) {   // לא לסגור את הרשימה כשבוחרים
+    $("streamers").innerHTML = live.map(s => card(s, false)).join("") || `<div class="empty">אין סטרימרים. מוסיפים בעמוד "ערוצים".</div>`;
+    $("channelList").innerHTML = S.streamers.map(s => card(s, true)).join("") || `<div class="empty">אין סטרימרים. הוסף למעלה 👆</div>`;
+  }
 
   $("recs").innerHTML = S.recordings.map(r => {
     let st = !r.finished ? `<span class="badge rec"><span class="dot pulse"></span>מוקלט עכשיו</span>`
@@ -633,6 +643,23 @@ async function pauseRec(slug) {
   const h = prompt("לכמה שעות להשהות את ההקלטה? (למשל 8 כשהוא הולך לישון)\n0 = עד שאלחץ 'המשך'", "8");
   if (h === null) return;
   await api(`/api/streamers/${slug}/pause`, {hours: parseFloat(h) || 0}); toast("ההקלטה הושהתה – מה שהוקלט יעובד לקליפים"); load();
+}
+function fmtLeft(sec) {
+  sec = Math.max(0, Math.round(sec / 60));
+  return sec >= 60 ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} ש'` : `${sec} דק'`;
+}
+async function setLimit(slug, v) {
+  if (v === "custom") {
+    const m = prompt("כמה דקות להקליט מכל לייב? (למשל 45)\n0 = עד סוף הלייב", "45");
+    if (m === null) return load();
+    v = parseFloat(m) || 0;
+  }
+  await api(`/api/streamers/${slug}/limit`, {minutes: +v});
+  const st = S && S.streamers.find(x => x.slug === slug);
+  toast(+v ? `⏱️ יוקלטו ${+v} דקות מכל לייב, ואז הקליפים מתחילים להיערך` +
+    (st && st.state === "recording" && st.since && Date.now() / 1000 - st.since >= v * 60 ? " (כבר עבר הזמן – עוצר עכשיו)" : "")
+    : "⏱️ מקליט עד שהלייב נגמר");
+  load();
 }
 async function resumeRec(slug) { await api(`/api/streamers/${slug}/resume`, {}); toast("חוזר להקליט"); load(); }
 async function removeStreamer(slug) { if (confirm("להסיר את " + slug + "?")) { await api("/api/streamers/" + slug, undefined, "DELETE"); load(); } }
