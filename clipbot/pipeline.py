@@ -100,6 +100,9 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
         if done.exists() and mp4.exists():
             c.update(json.loads(done.read_text(encoding="utf-8")))
             continue
+        if c["kind"] == "moment":   # נכנס רק לסרטון "הרגעים הכי מטורפים" – לא נחתך כשורט בנפרד
+            c["source"], c["streamer"], c["slug"] = str(video), streamer, slug
+            continue
         t0 = time.time()
         if c["kind"] == "short":
             cam = None
@@ -162,10 +165,12 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
     log.info("🏁 סיימתי את %s תוך %.1f דקות", folder.name, (time.time() - t_all) / 60)
     progress.finish(folder.name, learn=fresh)
     n_s = sum(c["kind"] == "short" for c in clips)
-    telegram.notify(f"🎬 {streamer}: מוכנים {len(clips) - n_s} סרטונים ארוכים ו-{n_s} שורטס חדשים.")
+    n_l = sum(c["kind"] == "long" for c in clips)
+    telegram.notify(f"🎬 {streamer}: מוכנים {n_l} סרטונים ארוכים ו-{n_s} שורטס חדשים.")
     if need_approval(cfg) and telegram.enabled():
         for i, c in enumerate(clips):
-            telegram.ask_approval(folder.name, i, c)
+            if c["kind"] != "moment":
+                telegram.ask_approval(folder.name, i, c)
 
     if upload and cfg.get("youtube", {}).get("auto_upload"):
         try:

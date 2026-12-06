@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import highlights, kick, pipeline, progress, recorder, telegram
+from . import compilation, highlights, kick, pipeline, progress, recorder, telegram
 
 log = logging.getLogger("clipbot.service")
 
@@ -99,13 +99,41 @@ class ClipService:
                 time.sleep(1)
 
     def _handle(self, slug: str, info: dict | None) -> None:
+        started = time.time()
+        self._live_since[slug] = started
         try:
-            recorder.record_stream(slug, info, self.cfg, self.procs, on_chunk=self.enqueue,
+            recorder.record_stream(slug, info, self.cfg, self.procs, on_chunk=self._on_chunk,
                                    should_stop=lambda: self._stopping or self.is_paused(slug))
         except Exception:  # noqa: BLE001
             log.exception("שגיאה בהקלטה של %s", slug)
         finally:
             self._set(slug, state="idle", live=False)
+        if not self._stopping and time.time() - started > 20 * 60:   # הלייב נגמר → סרטון "הרגעים הכי מטורפים"
+            self._compile(slug, "end")
+
+    def _on_chunk(self, folder: Path) -> None:
+        self.enqueue(folder)
+        slug = self._slug_of(folder)
+        # סאבתון/לייב ארוך מאוד: סרטון רגעים כל 6 שעות, בלי לחכות שהלייב ייגמר
+        ref = max(compilation.last_built(slug), self._comp_started.get(slug, 0), self._live_since.get(slug, 0))
+        if time.time() - ref > 6 * 3600:
+            self._compile(slug, "periodic")
+
+    _comp_started: dict = {}
+    _live_since: dict = {}
+
+    def _compile(self, slug: str, reason: str) -> None:
+        if not compilation.enabled(self.cfg) or self._comp_started.get(slug, 0) > time.time() - 3600:
+            return
+        self._comp_started[slug] = time.time()
+        name = next((s.get("display_name", slug) for s in self.cfg["streamers"] if s["slug"] == slug), slug)
+        threading.Thread(target=compilation.build_when_ready,
+                         args=(self.cfg, slug, name, self._slug_busy, reason), daemon=True).start()
+
+    def _slug_busy(self, slug: str) -> bool:
+        with self._cv:
+            names = set(self.queued) | set(self.processing) | {f.name for f in self._pending + self._urgent}
+        return any(self._slug_of(Path(n)) == slug for n in names)
 
     # ---------- השהיה (נשמרת בקובץ – כדי שלא תישכח אחרי עדכון/הפעלה מחדש) ----------
     _PAUSED_FILE = Path(__file__).resolve().parent.parent / "data" / "paused.json"

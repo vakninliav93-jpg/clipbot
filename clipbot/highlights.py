@@ -150,13 +150,16 @@ SYSTEM_PROMPT = """אתה עורך וידאו מנוסה של ערוץ קליפ�
 המטרה: לבחור את הקטעים שהכי סביר שיקבלו צפיות ביוטיוב.
 - סרטונים ארוכים (kind=long): נושא שלם ועצמאי – משחק חדש שהוא מנסה, סיפור, ויכוח, דיון על נושא חם, אתגר. צריך התחלה ברורה וסוף טבעי (לא באמצע משפט).
 - שורטס (kind=short): רגע אחד חזק – בדיחה, תגובה מטורפת, פאנץ', רגע מביך, ניצחון/הפסד דרמטי. חייב לעבוד בלי הקשר ולהתחיל ישר באקשן.
-- **הכי חשוב – לא לחתוך באמצע:** end_sec חייב להיות רק אחרי שהרגע נגמר לגמרי –
+- **שורטס – קצר וחד:** רק הרגע עצמו, בלי שום דבר מסביב. start_sec 1–3 שניות לפני האקשן (לא דקה של הקדמה),
+  end_sec 1–3 שניות אחרי הפאנץ'/שיא התגובה – ברגע שהחלק המעניין נגמר, הקליף נגמר. בלי דיבור על נושא אחר,
+  בלי "אוקיי אז מה עכשיו", בלי מעבר לנושא הבא. אורך אידיאלי 15–40 שניות. אם הרגע לוקח 20 שניות – הקליף 20 שניות.
+- **סרטונים ארוכים – לא לחתוך באמצע:** end_sec חייב להיות רק אחרי שהרגע נגמר לגמרי –
   הסטרימר סיים את המשפט/הסיפור/הוויכוח, והתגובה נרגעה. אם הוא צופה בסרטון, כתבה או קליפ ומגיב –
   הקליף נגמר רק כשהסרטון/הכתבה נגמרו והוא סיים להגיב עליהם. אם המשחק/הסיבוב/האתגר עוד ממשיך – ממשיכים
   עד הסוף שלו. עדיף לסיים כמה שניות מאוחר מדי מאשר שנייה אחת מוקדם מדי.
 - הכותרת, הטקסט לטאמבנייל והתיאור חייבים לתאר את מה שקורה **בתוך הקטע הזה בלבד** – לא נושא אחר מהלייב,
   לא כותרת הלייב, ולא משהו שקרה לפני או אחרי. אם לא בטוח מה קורה בקטע – תאר את מה שנאמר בו.
-- start_sec: כמה שניות לפני שהרגע מתחיל, כדי שהצופה יבין מה קורה (בשורטס – ממש לפני האקשן).
+- start_sec: בסרטון ארוך – כמה שניות לפני שהנושא מתחיל, כדי שהצופה יבין מה קורה. בשורטס – ממש לפני האקשן.
 - העדף קטעים עם הייפ גבוה, אבל גם נושאים מעניינים עם הייפ נמוך יכולים להיות טובים לסרטון ארוך.
 - אל תבחר: המתנות, "אני כבר חוזר", קריאת דונציות שגרתית, פרסומות, קטעים חופפים.
 - זה יכול להיות סאבתון 24/7: אם הסטרימר ישן, AFK או שיש רק מוזיקה/שקט – אל תבחר מהקטעים האלה.
@@ -236,12 +239,18 @@ def _ask(cfg: dict, system: str, content: list, schema: dict, effort: str = "med
     return json.loads(next(b.text for b in resp.content if b.type == "text"))
 
 
+def comp_mode(cfg: dict) -> bool:
+    return cfg.get("editing", {}).get("long_mode", "compilation") in ("compilation", "both")
+
+
 def caps(cfg: dict, total_sec: float) -> tuple[int, int]:
     """המספרים בהגדרות הם "לכל שעתיים לייב". חלק קצר יותר (למשל 45 דק') מקבל פחות בהתאם –
     כך שקיצור החלקים מביא קליפים מהר יותר, אבל לא יותר קליפים חלשים."""
     h = cfg["highlights"]
     f = min(1.0, max(total_sec, 1) / 7200)
     n_long = max(1, round(h["max_long_clips"] * f)) if h["max_long_clips"] else 0
+    if cfg.get("editing", {}).get("long_mode", "compilation") == "compilation":
+        n_long = 0   # הסרטונים הארוכים נבנים מהרגעים הקצרים (compilation.py) – לא קטע רציף
     n_short = max(1, round(h["max_shorts"] * f)) if h["max_shorts"] else 0
     return n_long, n_short
 
@@ -250,13 +259,18 @@ def pick_with_claude(transcript_text: str, streamer: str, stream_title: str,
                      total_sec: float, cfg: dict, frames: list | None = None) -> list[dict]:
     h = cfg["highlights"]
     n_long, n_short = caps(cfg, total_sec)
+    extra = ""
+    if comp_mode(cfg) and n_short:
+        n_short *= 2
+        extra = ("הסרטונים הארוכים בערוץ בנויים מרגעים קצרים ברצף – אז תבחר כאן את כל הרגעים הטובים (ציון 7+) כשורטס. "
+                 "הכי טובים יעלו כשורט, וכל השאר ייכנסו לסרטון 'הרגעים הכי מטורפים'.\n")
     user = (
         f"סטרימר: {streamer}\nכותרת הלייב: {stream_title or 'לא ידוע'}\n"
         f"אורך הלייב: {int(total_sec)} שניות\n\n"
         f"בחר עד {n_long} סרטונים ארוכים "
         f"({h['long_min_sec']}–{min(h['long_max_sec'], int(total_sec * 0.6))} שניות) "
         f"ועד {n_short} שורטס ({h['short_min_sec']}–{h['short_max_sec']} שניות).\n"
-        "start_sec/end_sec בשניות מתחילת הלייב.\n\n"
+        "start_sec/end_sec בשניות מתחילת הלייב.\n" + extra + "\n"
         f"<transcript>\n{transcript_text}\n</transcript>"
     )
     try:
@@ -279,9 +293,10 @@ REVIEW_SCHEMA = {
         "properties": {"index": {"type": "integer"}, "keep": {"type": "boolean"},
                        "score": {"type": "integer"}, "reason": {"type": "string"},
                        "what_happens": {"type": "string"}, "title": {"type": "string"},
-                       "thumbnail_text": {"type": "string"}, "description": {"type": "string"}},
+                       "thumbnail_text": {"type": "string"}, "description": {"type": "string"},
+                       "cut_start": {"type": "number"}, "cut_end": {"type": "number"}},
         "required": ["index", "keep", "score", "reason", "what_happens", "title", "thumbnail_text",
-                     "description"], "additionalProperties": False}}},
+                     "description", "cut_start", "cut_end"], "additionalProperties": False}}},
     "required": ["reviews"], "additionalProperties": False,
 }
 
@@ -302,7 +317,14 @@ REVIEW_PROMPT = """אתה העורך הראשי של ערוץ קליפים בי�
   בעברית, אפשר אימוג'י אחד. אסור להמציא, אסור להבטיח משהו שלא קורה, ואל תשתמש בכותרת הלייב
   אם היא לא קשורה לקליף.
 - thumbnail_text: 2–4 מילים שמתאימות לרגע החזק בקליף (לא סתם "מטורף!" כללי אם יש משהו ספציפי).
-- description: 2–3 משפטים מדויקים על מה שקורה בקליף."""
+- description: 2–3 משפטים מדויקים על מה שקורה בקליף.
+
+**חיתוך מדויק (cut_start, cut_end – בשניות מתחילת הקליף, לפי ה-[Ns] בתמלול):**
+- בשורט: איפה הרגע המעניין באמת מתחיל ואיפה הוא נגמר. מתחילים 1–2 שניות לפני האקשן,
+  ומסיימים מיד אחרי הפאנץ'/שיא התגובה. כל מה שלא קשור לרגע (הקדמה ארוכה, דיבור על נושא אחר אחרי,
+  מעבר לנושא הבא) – בחוץ. שורט טוב הוא 15–40 שניות.
+- בסרטון ארוך: רק אם יש בהתחלה או בסוף חלק משעמם/לא קשור – תחתוך אותו. אחרת cut_start=0 ו-cut_end=אורך הקליף.
+- אף פעם לא באמצע משפט."""
 
 
 def review_with_claude(clips: list[dict], segments: list[dict], video: Path, streamer: str,
@@ -343,11 +365,30 @@ def review_with_claude(clips: list[dict], segments: list[dict], video: Path, str
                 c[k] = r[k].strip()
         if r.get("what_happens", "").strip():
             c["activity"] = r["what_happens"].strip()
+        _apply_cut(c, r, cfg, segments)
         if r["keep"] and c["score"] >= min_score:
             kept.append(c)
         else:
             log.info("🗑️ ויתרתי על \"%s\" (ציון %d): %s", c["title"], c["score"], r["reason"])
     return kept
+
+
+def _apply_cut(c: dict, r: dict, cfg: dict, segments: list[dict]) -> None:
+    """הבודק סימן איפה הרגע באמת מתחיל ונגמר – מקצרים (אף פעם לא מאריכים), ומיישרים לסוף משפט."""
+    h = cfg["highlights"]
+    a, b = float(c["start_sec"]), float(c["end_sec"])
+    na = a + max(0.0, float(r.get("cut_start", 0)))
+    nb = a + float(r.get("cut_end", b - a) or (b - a))
+    nb = min(b, nb)
+    lo = h["short_min_sec"] if c["kind"] == "short" else h["long_min_sec"]
+    if nb - na < lo * 0.8 or (na - a < 1 and b - nb < 1):
+        return
+    hi = h["short_max_sec"] if c["kind"] == "short" else h["long_max_sec"] * 1.5
+    na2, nb2 = _snap({**c, "start_sec": na, "end_sec": nb}, segments, b, lo, hi, hi, tight=True)
+    na2, nb2 = max(a, na2), min(b, nb2)
+    if nb2 - na2 >= lo * 0.8:
+        log.info("✂️ קיצרתי את \"%s\": %.0f→%.0f שניות (רק החלק המעניין)", c["title"], b - a, nb2 - na2)
+        c["start_sec"], c["end_sec"] = round(na2, 2), round(nb2, 2)
 
 
 # ---------- בחירה בלי AI ----------
@@ -405,7 +446,8 @@ def _speech_starts(segments: list[dict]) -> list[float]:
     return [float(s["start"]) for s in segments]
 
 
-def _snap(c: dict, segments: list[dict], total: float, lo: float, hi: float, hard: float) -> tuple:
+def _snap(c: dict, segments: list[dict], total: float, lo: float, hi: float, hard: float,
+          tight: bool = False) -> tuple:
     """מזיז את ההתחלה לתחילת משפט, ואת הסוף לסוף משפט/הפסקה – אף פעם לא באמצע מילה.
     אם צריך לקצר – מקצרים לסוף המשפט האחרון שנכנס, לא חותכים באמצע."""
     a, b = max(0.0, float(c["start_sec"])), min(total, float(c["end_sec"]))
@@ -416,7 +458,8 @@ def _snap(c: dict, segments: list[dict], total: float, lo: float, hi: float, har
     if starts and a - starts[-1] < 8:
         a = max(0.0, starts[-1] - 0.3)
     pauses = _pauses(segments)
-    window = 12 if c["kind"] == "short" else 90
+    # שורט: מסיימים בסוף המשפט הקרוב (עד 4 שנ' אחרי) – לא ממשיכים לדבר על דברים אחרים
+    window = (2.5 if tight else 4) if c["kind"] == "short" else (20 if tight else 90)
     after = [p for p in pauses if b - 0.5 <= p <= b + window and p - a <= hard]
     if after:
         b = after[0]
@@ -489,6 +532,14 @@ def select_highlights(video: Path, folder: Path, segments: list[dict], loud: lis
                 log.warning("הבדיקה השנייה נכשלה (%s) – ממשיך עם מה שנבחר", e)
             for c in clips:
                 c["teaser"] = _snap_teaser(c.get("teaser") or [], c, segments)
+            if comp_mode(cfg):   # הכי טובים → שורטס; השאר → רק לסרטון הרגעים
+                _, n_short = caps(cfg, total)
+                shorts = sorted((c for c in clips if c["kind"] == "short"),
+                                key=lambda c: int(c.get("score", 7)), reverse=True)
+                for c in shorts[n_short:]:
+                    c["kind"] = "moment"
+                if shorts[n_short:]:
+                    log.info("🎞️ %d רגעים טובים נוספים נשמרו לסרטון הרגעים", len(shorts[n_short:]))
             return clips      # גם רשימה ריקה = "לא היה פה שום דבר שווה" (לא ממלאים בכוח)
         except Exception as e:  # noqa: BLE001
             why = account_problem(e)

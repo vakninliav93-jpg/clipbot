@@ -186,6 +186,7 @@ def state():
             "require_approval": bool(cfg["youtube"].get("require_approval")),
             "schedule": cfg["youtube"].get("schedule", True),
             "remove_music": cfg.get("editing", {}).get("remove_music", True),
+            "long_mode": cfg.get("editing", {}).get("long_mode", "compilation"),
             "has_image_key": bool(cfg["thumbnail"].get("image_api_key")),
             "auto_update": cfg["updates"].get("auto", True),
         },
@@ -305,7 +306,7 @@ def clips():
     stats = learning.load()
     for m in manifests():
         for i, c in enumerate(json.loads(m.read_text(encoding="utf-8"))):
-            if c.get("deleted"):
+            if c.get("deleted") or c.get("kind") == "moment":   # רגע שנכנס רק לסרטון הרגעים
                 continue
             cid = f"{m.parent.name}/{i}"
             out.append({**c, "id": cid, "folder": m.parent.name, "index": i,
@@ -472,6 +473,8 @@ def settings():
         cfg["thumbnail"]["image_api_key"] = b["image_key"].strip()
     if b.get("image_key_clear"):
         cfg["thumbnail"].pop("image_api_key", None)
+    if b.get("long_mode") in ("compilation", "both", "segments"):
+        cfg.setdefault("editing", {})["long_mode"] = b["long_mode"]
     if "remove_music" in b:
         cfg.setdefault("editing", {})["remove_music"] = bool(b["remove_music"])
     if "thumb_ai" in b:

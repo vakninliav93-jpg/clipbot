@@ -193,6 +193,12 @@
         <input id="s_imgkey" type="password" placeholder="sk-..." style="direction:ltr">
         <div class="hint"><span id="imgHint"></span> Claude צופה בקליף וכותב עיצוב, ו-AI מצייר את כל הטאמבנייל מחדש עם הפנים האמיתיות של הסטרימר + הבעה מוגזמת + מה שקרה בקליף (כסף, מכונית, דמות מהמשחק...). הטקסט בעברית מתווסף אחר כך. עולה בערך 5–7 סנט לטאמבנייל (רק לסרטונים ארוכים וכשלוחצים "טאמבנייל חדש"). מקבלים ב-<a href="https://platform.openai.com/api-keys" target="_blank">platform.openai.com</a> (צריך להוסיף שם קרדיט). בלי מפתח – הרקע מגיע מהלייב.
           <a href="#" onclick="api('/api/settings',{image_key_clear:true}).then(load);return false">הסר מפתח</a></div>
+        <label>🎞️ איך לבנות סרטונים ארוכים</label>
+        <select id="s_longmode">
+          <option value="compilation">רגעים קצרים ברצף – "הרגעים הכי מטורפים מהלייב" (מומלץ)</option>
+          <option value="both">גם רגעים ברצף וגם קטעים רציפים ארוכים</option>
+          <option value="segments">רק קטעים רציפים ארוכים (כמו פעם)</option>
+        </select>
         <label style="display:flex;gap:8px;align-items:center;margin-top:12px;color:var(--text)"><input type="checkbox" id="s_intro" style="width:auto"> 🎬 פתיח לסרטונים ארוכים (תקציר של הרגעים הכי טובים + לוגו הערוץ + "תנו לייק והירשמו" + סיום עם הלוגו)</label>
         <div class="row">
           <div style="flex:1"><label>סרטונים ארוכים לכל שעתיים לייב</label><input id="s_long" type="number" min="0" max="10"></div>
@@ -436,7 +442,7 @@ function fillSettings() {
   $("s_thumbai").checked = s.thumb_ai; $("s_repo").value = s.update_repo ? "https://github.com/" + s.update_repo : "";
   $("s_autoupd").checked = s.auto_update; $("s_intro").checked = s.long_intro;
   $("imgHint").textContent = s.has_image_key ? "✓ יש מפתח שמור." : "";
-  $("s_sched").checked = s.schedule; $("s_music").checked = s.remove_music; $("s_approve").checked = s.require_approval;
+  $("s_sched").checked = s.schedule; $("s_music").checked = s.remove_music; $("s_longmode").value = s.long_mode || "compilation"; $("s_approve").checked = s.require_approval;
   $("tgHint").textContent = s.telegram ? "✓ מחובר – ההתראות מגיעות לטלגרם" : s.telegram_token ? "הטוקן שמור – שלח הודעה לבוט ולחץ חבר" : "לא מחובר";
   $("logoHint").textContent = s.has_logo ? "✓ הועלה" : "(עוד לא הועלה)";
   $("b_slug").innerHTML = S.streamers.map(x => `<option value="${esc(x.slug)}">${esc(x.display_name)}</option>`).join("");
@@ -448,7 +454,7 @@ async function saveSettings() {
     max_long_clips: +$("s_long").value, max_shorts: +$("s_shorts").value, stream_quality: $("s_quality").value,
     delete_after_days: +$("s_days").value, chunk_minutes: +$("s_chunk").value, transcription_model: $("s_model").value, claude_key: $("s_key").value,
     thumb_ai: $("s_thumbai").checked, long_intro: $("s_intro").checked, auto_update: $("s_autoupd").checked, update_repo: $("s_repo").value,
-    image_key: $("s_imgkey").value, schedule: $("s_sched").checked, remove_music: $("s_music").checked, require_approval: $("s_approve").checked });
+    image_key: $("s_imgkey").value, schedule: $("s_sched").checked, remove_music: $("s_music").checked, long_mode: $("s_longmode").value, require_approval: $("s_approve").checked });
   $("s_key").value = ""; $("s_imgkey").value = ""; toast("ההגדרות נשמרו ✓"); load();
 }
 async function tgConnect() {
