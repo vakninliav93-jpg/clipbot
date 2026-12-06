@@ -52,7 +52,9 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
         segments = transcribe.transcribe(video, work, cfg,
                                          on_progress=lambda f: progress.update(folder.name, "transcribe", f))
     except Exception as e:  # noqa: BLE001
-        log.warning("תמלול נכשל (%s) – ממשיך בלי תמלול", e)
+        # תמלול שנכשל ≠ "לא דיברו". בלי תמלול אי אפשר לבחור טוב – מנסים שוב עוד מעט (לא מוותרים על הקטע)
+        progress.finish(folder.name)
+        raise highlights.RetryLater(f"התמלול נכשל ({str(e)[:120]})") from e
 
     if segments and total > 600:
         words = sum(len(x["text"].split()) for x in segments)

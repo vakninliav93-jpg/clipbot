@@ -757,8 +757,12 @@ def auto_update_loop() -> None:
             refresh_update_info()
             if update_info.get("available") and cfg["updates"].get("auto", True):
                 # מחכים שלא יהיה עיבוד באמצע (הקלטה נעצרת לכמה שניות וממשיכה אחרי ההפעלה מחדש)
-                while service.busy_processing():
+                waited = 0
+                while service.busy_processing() or (waited < 6 * 3600 and any(
+                        st.get("state") == "recording" for st in service.status.values())):
                     time.sleep(60)
+                    waited += 60
+                    refresh_update_info()
                 log.info("🔄 מתקין עדכון אוטומטי...")
                 do_update_and_restart()
         except Exception:  # noqa: BLE001
@@ -1005,6 +1009,11 @@ def main() -> None:
             webbrowser.open(url)
         return
     log.info("🚀 ClipBot פועל: %s", url)
+    try:
+        from .service import kill_orphan_recordings
+        kill_orphan_recordings(cfg)
+    except Exception as e:  # noqa: BLE001
+        log.debug("orphans: %s", e)
     service.resume_unfinished()
     if cfg["watch"].get("enabled", True):
         service.start()  # המעקב נדלק לבד (אפשר לכבות מהמתג – וזה ייזכר)

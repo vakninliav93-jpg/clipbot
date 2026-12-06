@@ -58,8 +58,21 @@ def _run(model_name: str, device: str, compute_type: str, audio: Path, language:
 
     model = WhisperModel(model_name, device=device, compute_type=compute_type)
     wav = _load_wav(audio)
+    if len(wav) < 16000:          # פחות משנייה של סאונד (הקלטה שנקטעה) – אין מה לתמלל
+        return []
     length = max(1.0, len(wav) / 16000)
-    segments, _ = model.transcribe(wav, language=language, word_timestamps=True, vad_filter=True)
+    try:
+        result = _segments(model, wav, language, length, True, on_progress)
+    except (ValueError, IndexError) as e:
+        # באג ידוע ב-faster-whisper כשסינון השקט לא מוצא קטעים ("boolean index did not match...") –
+        # מנסים שוב בלי הסינון
+        log.warning("🎙️ התמלול נתקע על סינון השקט (%s) – מנסה שוב בלי", str(e)[:80])
+        result = _segments(model, wav, language, length, False, on_progress)
+    return result
+
+
+def _segments(model, wav, language: str, length: float, vad: bool, on_progress) -> list[dict]:
+    segments, _ = model.transcribe(wav, language=language, word_timestamps=True, vad_filter=vad)
     result = []
     for s in segments:  # התמלול קורה בפועל בזמן הלולאה הזאת
         if on_progress:

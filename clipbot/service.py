@@ -11,6 +11,76 @@ from pathlib import Path
 
 from . import compilation, highlights, kick, pipeline, progress, recorder, telegram
 
+
+def kill_tree(pid: int, grace: float = 6.0) -> None:
+    """עוצר תהליך וגם את כל התהליכים שהוא פתח (ב-Windows terminate לבד משאיר "יתומים" שממשיכים להקליט)."""
+    try:
+        import psutil
+        root = psutil.Process(pid)
+        procs = root.children(recursive=True) + [root]
+        for p in procs:
+            try:
+                p.terminate()
+            except psutil.Error:
+                pass
+        _, alive = psutil.wait_procs(procs, timeout=grace)
+        for p in alive:
+            try:
+                p.kill()
+            except psutil.Error:
+                pass
+    except Exception as e:  # noqa: BLE001
+        log.debug("kill_tree %s: %s", pid, e)
+
+
+def _out_folder(cmd: list[str]) -> Path | None:
+    try:
+        return Path(cmd[cmd.index("-o") + 1]).parent
+    except (ValueError, IndexError):
+        return None
+
+
+def _is_rec(argv: list, rec: str) -> bool:
+    """האם זו פקודת הקלטה של streamlink (streamlink.exe / python -m streamlink) לתיקיית ההקלטות שלנו."""
+    head = [str(a).lower() for a in argv[:3]]
+    is_sl = any(Path(a).stem == "streamlink" or a == "streamlink" for a in head)
+    return is_sl and "-o" in argv and any(rec in str(a).lower() for a in argv)
+
+
+def kill_orphan_recordings(cfg: dict, slug: str | None = None, keep: set | None = None) -> int:
+    """הקלטות streamlink שנשארו רצות מהפעלה קודמת של ClipBot – עוצרים אותן (אחרת אותו לייב מוקלט פעמיים),
+    ומסמנים שההקלטה נגמרה כדי שתעובד לקליפים."""
+    try:
+        import psutil
+    except ImportError:
+        return 0
+    rec = str(Path(cfg["paths"]["recordings"]).resolve()).lower()
+    n = 0
+    for p in psutil.process_iter(["pid", "cmdline"]):
+        try:
+            cmd = p.info["cmdline"] or []
+            line = " ".join(cmd).lower()
+            if not _is_rec(cmd, rec) or p.pid in (keep or set()):
+                continue
+            if slug and f"kick.com/{slug.lower()}" not in line:
+                continue
+            if any(_is_rec(a.cmdline(), rec) for a in p.parents()):
+                continue   # תהליך פנימי של הקלטה – נעצר יחד עם ההורה
+            folder = _out_folder(cmd)
+            kill_tree(p.pid)
+            n += 1
+            log.warning("🧹 עצרתי הקלטה כפולה שנשארה רצה מהפעלה קודמת: %s", folder.name if folder else p.pid)
+            if folder and (folder / "meta.json").exists():
+                try:
+                    m = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+                    m.setdefault("ended_at", time.time())
+                    (folder / "meta.json").write_text(json.dumps(m, ensure_ascii=False, indent=2), encoding="utf-8")
+                except (OSError, ValueError):
+                    pass
+        except Exception:  # noqa: BLE001
+            continue
+    return n
+
 log = logging.getLogger("clipbot.service")
 
 
@@ -83,6 +153,8 @@ class ClipService:
             title = ((info or {}).get("livestream") or {}).get("session_title", "") if info else ""
             self._set(slug, live=live, title=title, checked=time.time())
             if live and self.running and not self.is_paused(slug):
+                # אם נשארה הקלטה "יתומה" של אותו סטרימר מהפעלה קודמת – עוצרים אותה לפני שמתחילים חדשה
+                kill_orphan_recordings(self.cfg, slug, keep={p.pid for p in self.procs.values() if p})
                 self._set(slug, state="recording", since=time.time())
                 threading.Thread(target=self._handle, args=(slug, info), daemon=True).start()
 
@@ -159,7 +231,7 @@ class ClipService:
         self._save_paused()
         proc = self.procs.get(slug)
         if proc and proc.poll() is None:
-            proc.terminate()
+            kill_tree(proc.pid)
         log.info("⏸ %s מושהה %s. מה שכבר הוקלט יעובד לקליפים.", slug,
                  f"ל-{hours:g} שעות" if hours > 0 else "עד שתלחץ 'המשך'")
 
@@ -285,7 +357,7 @@ class ClipService:
         self._stopping = True
         for proc in list(self.procs.values()):
             if proc and proc.poll() is None:
-                proc.terminate()
+                threading.Thread(target=kill_tree, args=(proc.pid,), daemon=True).start()
         end = time.time() + wait
         while time.time() < end and any(st.get("state") == "recording" for st in self.status.values()):
             time.sleep(0.5)
