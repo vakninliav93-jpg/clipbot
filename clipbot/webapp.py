@@ -308,7 +308,14 @@ def clips():
     stats = learning.load()
     for m in manifests():
         for i, c in enumerate(json.loads(m.read_text(encoding="utf-8"))):
-            if c.get("deleted") or c.get("kind") == "moment":   # רגע שנכנס רק לסרטון הרגעים
+            if c.get("kind") == "moment":   # רגע שנכנס רק לסרטון הרגעים
+                continue
+            if c.get("deleted"):
+                cid = f"{m.parent.name}/{i}"
+                out.append({**c, "id": cid, "folder": m.parent.name, "index": i, "deleted": True,
+                            "can_restore": Path(c.get("source") or "").is_file(),
+                            "restore_status": restore_jobs.get(cid), "story_status": fullstory.jobs.get(cid),
+                            "duration": round(c["end_sec"] - c["start_sec"])})
                 continue
             cid = f"{m.parent.name}/{i}"
             out.append({**c, "id": cid, "folder": m.parent.name, "index": i,
@@ -596,6 +603,41 @@ def delete_clip(folder, i):
         c["deleted"] = True
         save_manifest(m, data)
     return jsonify(ok=True)
+
+
+restore_jobs: dict[str, str] = {}
+_restore_lock = threading.Lock()
+
+
+@app.post("/api/clips/<folder>/<int:i>/restore")
+def restore_clip(folder, i):
+    """♻️ שחזור קליף שנמחק בטעות – חותכים מחדש מההקלטה המלאה."""
+    _, data = read_manifest(folder)
+    if not 0 <= i < len(data) or not data[i].get("deleted"):
+        abort(404)
+    if not Path(data[i].get("source") or "").is_file():
+        return jsonify(error="ההקלטה המלאה כבר נמחקה מהמחשב – אי אפשר לשחזר"), 400
+    cid = f"{folder}/{i}"
+    if restore_jobs.get(cid) == "working":
+        return jsonify(ok=True)
+    restore_jobs[cid] = "working"
+
+    def run():
+        from . import pipeline
+        try:
+            with _restore_lock:
+                pipeline.restore_clip(folder, i, cfg)
+            restore_jobs.pop(cid, None)
+        except Exception as e:  # noqa: BLE001
+            log.warning("♻️ השחזור נכשל: %s", e)
+            restore_jobs[cid] = f"error: {e}"
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.get("/api/clips/<folder>/<int:i>/restore")
+def restore_status(folder, i):
+    return jsonify(status=restore_jobs.get(f"{folder}/{i}"))
 
 
 def pipeline_uploading() -> set:

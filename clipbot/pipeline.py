@@ -318,3 +318,63 @@ def upload_clips(manifest: Path, cfg: dict, slug: str = "") -> int:
         except Exception as e:  # noqa: BLE001
             log.warning("העלאה של קליף %d נכשלה: %s", i + 1, e)
     return n
+
+
+def restore_clip(folder: str, index: int, cfg: dict) -> None:
+    """♻️ קליף שנמחק בטעות: חותכים אותו מחדש מההקלטה המלאה (אם היא עוד במחשב), כולל טאמבנייל."""
+    manifest = Path(cfg["paths"]["output"]) / folder / "clips.json"
+    with manifest_lock:
+        c = json.loads(manifest.read_text(encoding="utf-8"))[index]
+    video = Path(c.get("source") or "")
+    if not video.is_file():
+        raise RuntimeError("ההקלטה המלאה כבר נמחקה מהמחשב – אי אפשר לשחזר את הקליף")
+    work = Path(cfg["paths"]["work"]) / folder
+    try:
+        segments = json.loads((work / "transcript.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        segments = []
+    mp4 = Path(c.get("file") or (manifest.parent / f"{index + 1:02d}_{c['kind']}_{_safe(c['title'])}.mp4"))
+    jpg = Path(c.get("thumbnail") or mp4.with_suffix(".jpg"))
+    a, b = c["start_sec"], c["end_sec"]
+    log.info("♻️ משחזר את \"%s\"...", c["title"])
+    if c["kind"] == "short":
+        cam = None
+        try:
+            from . import faces
+            cam = faces.find_cam(video, work)
+        except Exception as e:  # noqa: BLE001
+            log.debug("find_cam: %s", e)
+        try:
+            editor.cut_short(video, a, b, mp4, segments, cfg, cam=cam)
+        except Exception as e:  # noqa: BLE001
+            log.warning("העריכה החדשה נכשלה (%s) – עורך בסגנון הפשוט", e)
+            editor.cut_short(video, a, b, mp4, segments, cfg)
+    else:
+        ok = False
+        try:
+            ok = intro.cut_long_with_intro(video, a, b, mp4, cfg, highlights.hype_for_folder(cfg, folder),
+                                           c.get("streamer", ""), c["title"], work, teaser=c.get("teaser"),
+                                           segments=segments)
+        except Exception as e:  # noqa: BLE001
+            log.warning("הפתיח נכשל (%s) – חותך בלי פתיח", e)
+        if not ok:
+            editor.cut_long(video, a, b, mp4)
+    try:
+        from . import music
+        music.protect(mp4, cfg)
+    except Exception as e:  # noqa: BLE001
+        log.warning("בדיקת מוזיקה: %s", e)
+    res = {}
+    try:
+        res = thumbnail.make_thumbnail(video, a, b, c.get("thumbnail_text", ""), jpg, cfg,
+                                       badge=c.get("streamer"), title=c["title"], work=work, slug=c.get("slug"),
+                                       paid_ai=c["kind"] == "long",
+                                       about=f"{c.get('activity', '')}. {c.get('description', '')}".strip(". "))
+    except Exception as e:  # noqa: BLE001
+        log.warning("טאמבנייל נכשל: %s", e)
+    with manifest_lock:
+        clips = json.loads(manifest.read_text(encoding="utf-8"))
+        clips[index].update(res, file=str(mp4), thumbnail=str(jpg))
+        clips[index].pop("deleted", None)
+        save_manifest(manifest, clips)
+    log.info("♻️✅ שוחזר: %s", c["title"])

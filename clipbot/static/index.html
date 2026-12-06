@@ -239,6 +239,7 @@
       <button class="btn small" data-f="long">סרטונים ארוכים</button>
       <button class="btn small" data-f="pending">לא הועלו</button>
       <button class="btn small" data-f="uploaded">הועלו</button>
+      <button class="btn small" data-f="trash">🗑️ נמחקו</button>
     </div>
     <div id="clipGrid" class="grid g-clips"></div>
   </section>
@@ -403,7 +404,7 @@
 <div id="toast" class="toast"></div>
 
 <script>
-let S = null, CLIPS = [], filter = "all", editing = new Set();
+let S = null, CLIPS = [], TRASH = [], filter = "all", editing = new Set();
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
@@ -640,14 +641,21 @@ async function deleteRec(name) { if (confirm("למחוק את ההקלטה המ�
 
 // ---------- קליפים ----------
 async function loadClips() {
-  CLIPS = await api("/api/clips");
+  const all = await api("/api/clips");
+  CLIPS = all.filter(c => !c.deleted); TRASH = all.filter(c => c.deleted).reverse();
   const c = $("clipCount"); c.style.display = CLIPS.length ? "" : "none"; c.textContent = CLIPS.length;
   renderClips(); renderFeed();
   CLIPS.filter(thumbBusy).forEach(x => watchThumb(x.id));  // ממשיכים לעקוב גם אחרי רענון הדף
-  CLIPS.filter(storyBusy).forEach(x => watchStory(x.id));
+  [...CLIPS, ...TRASH].filter(storyBusy).forEach(x => watchStory(x.id));
+  TRASH.filter(c => c.restore_status === "working").forEach(x => watchRestore(x.id));
 }
 function renderClips() {
   const q = ($("clipSearch").value || "").trim();
+  if (filter === "trash") {
+    $("clipGrid").innerHTML = TRASH.filter(c => !q || (c.title || "").includes(q) || (c.streamer || "").includes(q)).map(trashCard).join("")
+      || `<div class="empty">אין קליפים שנמחקו.</div>`;
+    return;
+  }
   const list = CLIPS.filter(c => filter === "all" || c.kind === filter || (filter === "pending" && !c.youtube_id) || (filter === "uploaded" && c.youtube_id))
     .filter(c => !q || (c.title || "").includes(q) || (c.streamer || "").includes(q));
   $("clipGrid").innerHTML = list.map(c => editing.has(c.id) ? clipEditor(c) : clipCard(c)).join("")
@@ -680,7 +688,7 @@ function storyBtn(c) {
     title="Claude ימצא את כל הסיפור מסביב לשורט הזה ויעשה ממנו סרטון ארוך עם פתיח וסיום">${storyBusy(c) ? "⏳ מכין סרטון מלא..." : "📺 סרטון ארוך מהסיפור המלא"}</button>`;
 }
 function gotoClip(id) {
-  openTab("clips"); setTimeout(() => { const el = $("clip-" + id); if (el) { el.scrollIntoView({behavior: "smooth", block: "center"}); el.style.outline = "2px solid var(--green)"; setTimeout(() => el.style.outline = "", 2500); } }, 300);
+  openTab("clips"); if (filter === "trash") document.querySelector('#clips .filters [data-f="all"]').click(); setTimeout(() => { const el = $("clip-" + id); if (el) { el.scrollIntoView({behavior: "smooth", block: "center"}); el.style.outline = "2px solid var(--green)"; setTimeout(() => el.style.outline = "", 2500); } }, 300);
 }
 const storyWatch = new Set();
 async function fullStory(id) {
@@ -704,6 +712,41 @@ async function watchStory(id) {
       break;
     }
   } finally { storyWatch.delete(id); }
+}
+function trashCard(c) {
+  const busy = c.restore_status === "working";
+  return `<div class="card clip" id="clip-${esc(c.id)}" style="opacity:.92">
+    <div class="meta"><span class="badge">${c.kind === "short" ? "📱 שורט" : "🎬 ארוך"}</span><span class="badge">${fmtDur(c.duration)}</span>
+      <span class="badge">${esc(c.streamer || c.slug || "")}</span><span class="badge live">🗑️ נמחק</span></div>
+    <div class="ttl">${esc(c.title)}</div>
+    <div class="why">${esc(c.why || c.description || "")}</div>
+    ${c.restore_status && !busy ? `<div class="why" style="color:var(--red)">${esc(c.restore_status.replace(/^error: /, ""))}</div>` : ""}
+    <div class="actions">
+      ${c.can_restore ? `<button class="btn small primary" id="rs_${c.folder}_${c.index}" onclick="restoreClip('${esc(c.id)}')" ${busy ? "disabled" : ""}>${busy ? "⏳ משחזר..." : "♻️ שחזר"}</button>`
+        : `<span class="why">ההקלטה המלאה כבר נמחקה מהמחשב – אי אפשר לשחזר</span>`}
+      ${c.kind === "short" && c.can_restore ? storyBtn(c) : ""}
+    </div></div>`;
+}
+const restoreWatch = new Set();
+async function restoreClip(id) {
+  try { await api(`/api/clips/${id}/restore`, {}); } catch (e) { return; }
+  toast("♻️ משחזר את הקליף מההקלטה המלאה... זה לוקח כמה דקות.");
+  watchRestore(id);
+}
+async function watchRestore(id) {
+  if (restoreWatch.has(id)) return;
+  restoreWatch.add(id);
+  try {
+    for (;;) {
+      const b = $("rs_" + id.replace("/", "_")); if (b) { b.disabled = true; b.textContent = "⏳ משחזר..."; }
+      await new Promise(r => setTimeout(r, 4000));
+      const j = await api(`/api/clips/${id}/restore`);
+      if (j.status === "working") continue;
+      if (j.status) toast("♻️ " + j.status.replace(/^error: /, ""), true);
+      else { toast("♻️✅ הקליף שוחזר! הוא חזר לרשימה."); }
+      await loadClips(); break;
+    }
+  } finally { restoreWatch.delete(id); }
 }
 function clipEditor(c) {
   return `<div class="card clip" id="clip-${esc(c.id)}">
