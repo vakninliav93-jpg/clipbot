@@ -21,7 +21,7 @@ os.chdir(ROOT)
 from . import branding, intro, learning, progress, telegram, thumbnail, updater, weekly, youtube
 from . import media as media_mod  # noqa: E402
 from .config import load_config, setup_logging  # noqa: E402
-from .pipeline import clear_resume, pending_uploads, set_decision, upload_clips, upload_one  # noqa: E402
+from .pipeline import clear_resume, pending_uploads, save_manifest, set_decision, upload_clips, upload_one  # noqa: E402
 from .service import ClipService, LogBuffer  # noqa: E402
 
 CONFIG_PATH = ROOT / "config.yaml"
@@ -44,7 +44,7 @@ service = ClipService(cfg)
 update_info: dict = {"current": updater.local_version(), "available": False, "configured": False}
 uploads: dict[str, str] = {}  # clip id -> "uploading" / "error: ..."
 thumb_jobs: dict[str, str] = {}  # clip id -> "waiting" / "working" / "error: ..."
-_manifest_lock = threading.Lock()
+from .pipeline import manifest_lock as _manifest_lock  # noqa: E402  אותה נעילה כמו בהעלאה
 
 app = Flask(__name__, static_folder=str(Path(__file__).parent / "static"), static_url_path="/static")
 app.json.ensure_ascii = False
@@ -334,12 +334,21 @@ def edit_clip(folder, i):
         if not 0 <= i < len(data):
             abort(404)
         c = data[i]
+        before = (c.get("title"), c.get("description"), c.get("tags"))
         for k in ("title", "description", "thumbnail_text"):
             if k in body:
                 c[k] = body[k].strip()
         if "tags" in body:
             c["tags"] = [t.strip() for t in body["tags"].split(",") if t.strip()]
-        m.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        save_manifest(m, data)
+    if c.get("youtube_id") and before != (c.get("title"), c.get("description"), c.get("tags")):
+        def sync():
+            try:
+                from . import pipeline
+                pipeline.sync_to_youtube(m, i, cfg)
+            except Exception as e:  # noqa: BLE001
+                log.warning("✏️ העדכון ביוטיוב נכשל (%s) – השינוי נשמר רק בתוכנה", e)
+        threading.Thread(target=sync, daemon=True).start()
     want_thumb = body.get("regenerate_thumbnail") or body.get("ai_thumbnail")
     if not want_thumb:
         return jsonify(ok=True, thumb_url=media_url(c.get("thumbnail")))
@@ -369,7 +378,7 @@ def edit_clip(folder, i):
             with _manifest_lock:  # קוראים מחדש – אולי ערכו/העלו בינתיים
                 cur = json.loads(m.read_text(encoding="utf-8"))
                 cur[i].update(res, thumbnail=str(out))
-                m.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+                save_manifest(m, cur)
             log.info("🎨 טאמבנייל חדש מוכן: %s", c.get("title", ""))
             if cur[i].get("youtube_id"):  # הסרטון כבר ביוטיוב – מעדכנים שם את התמונה
                 try:
@@ -380,7 +389,7 @@ def edit_clip(folder, i):
                     with _manifest_lock:
                         cur = json.loads(m.read_text(encoding="utf-8"))
                         cur[i]["thumb_pending"] = why
-                        m.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+                        save_manifest(m, cur)
             thumb_jobs.pop(cid, None)
         except Exception as e:  # noqa: BLE001
             log.exception("יצירת טאמבנייל נכשלה")
@@ -392,14 +401,23 @@ def edit_clip(folder, i):
 
 @app.delete("/api/clips/<folder>/<int:i>")
 def delete_clip(folder, i):
-    m, data = read_manifest(folder)
-    c = data[i]
-    for k in ("file", "thumbnail"):
-        if c.get(k):
-            Path(c[k]).unlink(missing_ok=True)
-    c["deleted"] = True
-    m.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _manifest_lock:
+        m, data = read_manifest(folder)
+        c = data[i]
+        if f"{folder}/{i}" in pipeline_uploading():
+            abort(409, "הקליף באמצע העלאה ליוטיוב – אפשר למחוק אחרי שזה נגמר")
+        for k in ("file", "thumbnail"):
+            if c.get(k):
+                Path(c[k]).unlink(missing_ok=True)
+        c["deleted"] = True
+        save_manifest(m, data)
     return jsonify(ok=True)
+
+
+def pipeline_uploading() -> set:
+    from . import pipeline
+    with pipeline._upload_lock:
+        return set(pipeline._uploading)
 
 
 @app.post("/api/clips/<folder>/<int:i>/upload")
@@ -701,7 +719,7 @@ def resync_old_thumbnails() -> None:
                 if c.get("youtube_id") and c.get("kind") == "long" and Path(c.get("thumbnail") or "").is_file():
                     c["thumb_pending"] = "שליחה מחדש"
                     n += 1
-            m.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            save_manifest(m, data)
     flag.parent.mkdir(exist_ok=True)
     flag.write_text("1")
     if n:
@@ -754,7 +772,7 @@ def retry_thumbnails() -> None:
                             old["thumb_pending"] = new["thumb_pending"]
                         else:
                             old.pop("thumb_pending", None)
-                m.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+                save_manifest(m, cur)
 
 
 def auto_upload_loop() -> None:

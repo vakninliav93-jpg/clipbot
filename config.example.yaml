@@ -20,7 +20,7 @@ watch:
 
 kick:
   # מפתח Pusher של הצ'אט של Kick (ציבורי). אם Kick משנים אותו – לעדכן כאן.
-  pusher_key: "32cbd69e4b950bf97679"
+  pusher_key: "34bf7a0ff419a2a775b9"
   pusher_cluster: "us2"
 
 transcription:

@@ -147,7 +147,8 @@ def build(cfg: dict, now: datetime | None = None, force: bool = False) -> Path |
         "file": str(mp4), "thumbnail": str(jpg), "source": str(mp4),
         "streamer": streamers[0] if streamers else "", "slug": best.get("slug", ""),
     }
-    manifest.write_text(json.dumps([entry], ensure_ascii=False, indent=2), encoding="utf-8")
+    from .pipeline import save_manifest
+    save_manifest(manifest, [entry])
     log.info("📅 סרטון השבוע מוכן (%.0f דקות): %s", dur / 60, entry["title"])
     try:
         from . import pipeline, telegram

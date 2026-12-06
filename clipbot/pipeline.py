@@ -157,7 +157,7 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
                  c["end_sec"] - c["start_sec"], t_cut, time.time() - t0)
 
     manifest = out_dir / "clips.json"
-    manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
+    save_manifest(manifest, clips)
     clear_resume(work)
     log.info("🏁 סיימתי את %s תוך %.1f דקות", folder.name, (time.time() - t_all) / 60)
     progress.finish(folder.name, learn=fresh)
@@ -175,16 +175,30 @@ def process_recording(folder: Path, cfg: dict, upload: bool = True) -> list[dict
     return clips
 
 
+def save_manifest(path: Path, clips: list) -> None:
+    """שמירה "אטומית": כותבים לקובץ זמני ומחליפים בבת אחת – אף אחד לא יקרא קובץ חצי-כתוב."""
+    tmp = path.with_name(path.name + f".{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
+    for attempt in range(20):
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError:   # ב-Windows: מישהו קורא את הקובץ בדיוק עכשיו
+            time.sleep(0.05 * (attempt + 1))
+    path.write_text(tmp.read_text(encoding="utf-8"), encoding="utf-8")
+    tmp.unlink(missing_ok=True)
+
+
 def need_approval(cfg: dict) -> bool:
     """"אישור לפני העלאה": קליף עולה אוטומטית רק אחרי 👍 בטלגרם."""
     return bool(cfg.get("youtube", {}).get("require_approval")) and telegram.enabled()
 
 
 def set_decision(manifest: Path, index: int, ok: bool) -> dict:
-    with _upload_lock:
+    with manifest_lock:
         clips = json.loads(manifest.read_text(encoding="utf-8"))
         clips[index]["approved"] = ok
-        manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
+        save_manifest(manifest, clips)
     return clips[index]
 
 
@@ -196,6 +210,8 @@ def clear_resume(work: Path) -> None:
 
 _upload_lock = threading.Lock()
 _uploading: set[str] = set()
+# נעילה אחת לכל קריאה+כתיבה של clips.json (גם מהממשק) – כדי שאף שמירה לא תדרוס אחרת
+manifest_lock = threading.RLock()
 
 
 def _yt_title(c: dict) -> str:
@@ -203,6 +219,25 @@ def _yt_title(c: dict) -> str:
     if c["kind"] == "short":
         return c["title"][:100 - len(" #shorts")].rstrip() + " #shorts"
     return c["title"][:100]
+
+
+def yt_description(c: dict, cfg: dict, manifest: Path) -> str:
+    slug = c.get("slug") or manifest.parent.name.rsplit("_", 2)[0]
+    credit = cfg["youtube"].get("credit_line", "").format(slug=slug)
+    chapters = f"\n\n{c['chapters']}" if c.get("chapters") else ""
+    return f"{c['description']}{chapters}\n\n{credit}\n\n" + " ".join(
+        "#" + t.replace(" ", "") for t in c.get("tags", [])[:5])
+
+
+def sync_to_youtube(manifest: Path, index: int, cfg: dict) -> None:
+    """אחרי עריכה בממשק: מעדכן גם ביוטיוב את הכותרת/התיאור/התגיות של סרטון שכבר עלה."""
+    with manifest_lock:
+        c = json.loads(manifest.read_text(encoding="utf-8"))[index]
+    if not c.get("youtube_id"):
+        return
+    youtube.update_meta(cfg, c["youtube_id"], _yt_title(c), yt_description(c, cfg, manifest),
+                        c.get("tags", []))
+    log.info("✏️ עודכן גם ביוטיוב: %s", c["title"])
 
 
 def upload_one(manifest: Path, index: int, cfg: dict, service=None) -> str:
@@ -223,20 +258,17 @@ def upload_one(manifest: Path, index: int, cfg: dict, service=None) -> str:
         if quota.remaining() <= 0:
             raise RuntimeError("הגענו למכסת ההעלאות היומית של יוטיוב. נסה שוב מחר.")
         service = service or youtube.get_service(cfg)
-        slug = c.get("slug") or manifest.parent.name.rsplit("_", 2)[0]
-        credit = cfg["youtube"].get("credit_line", "").format(slug=slug)
-        chapters = f"\n\n{c['chapters']}" if c.get("chapters") else ""
-        desc = f"{c['description']}{chapters}\n\n{credit}\n\n" + " ".join(
-            "#" + t.replace(" ", "") for t in c.get("tags", [])[:5])
+        desc = yt_description(c, cfg, manifest)
         thumb = Path(c.get("thumbnail") or "")
         vid = youtube.upload(service, Path(c["file"]), _yt_title(c), desc, c.get("tags", []),
                              thumb if thumb.is_file() else None, cfg, kind=c["kind"])
         quota.add()
-        clips = json.loads(manifest.read_text(encoding="utf-8"))  # קוראים מחדש – אולי ערכו בינתיים
-        clips[index]["youtube_id"] = vid
-        if vid in youtube.last_thumb_error and c["kind"] == "long":
-            clips[index]["thumb_pending"] = youtube.last_thumb_error.pop(vid)
-        manifest.write_text(json.dumps(clips, ensure_ascii=False, indent=2), encoding="utf-8")
+        with manifest_lock:
+            clips = json.loads(manifest.read_text(encoding="utf-8"))  # קוראים מחדש – אולי ערכו בינתיים
+            clips[index]["youtube_id"] = vid
+            if vid in youtube.last_thumb_error and c["kind"] == "long":
+                clips[index]["thumb_pending"] = youtube.last_thumb_error.pop(vid)
+            save_manifest(manifest, clips)
         log.info("⬆️ הועלה ליוטיוב: %s", c["title"])
         telegram.notify(f"⬆️ עלה ליוטיוב: {c['title']}\nhttps://youtu.be/{vid}")
         return vid

@@ -42,10 +42,35 @@ def is_live(slug: str) -> tuple[bool, dict | None]:
         return False, None
 
 
-# מפתחות/שרתים ש-Kick השתמשו בהם לצ'אט (הראשון שעובד נשמר ל-_working_pusher)
-_PUSHER_FALLBACKS = [("32cbd69e4b950bf97679", "us2"), ("eb1d5f283081a78b932c", "us2"),
-                     ("32cbd69e4b950bf97679", "mt1"), ("eb1d5f283081a78b932c", "mt1")]
+# מפתחות/שרתים ש-Kick השתמשו בהם לצ'אט (הראשון שעובד נשמר ל-_working_pusher).
+# באוקטובר 2026 Kick החליפו את המפתח הישן (32cb...) – לכן קודם שואלים את Kick מה המפתח הנוכחי.
+_PUSHER_FALLBACKS = [("34bf7a0ff419a2a775b9", "us2"), ("32cbd69e4b950bf97679", "us2"),
+                     ("eb1d5f283081a78b932c", "us2")]
 _working_pusher: list[tuple[str, str]] = []
+_live_key: dict = {"at": 0.0, "opt": None}
+
+
+def current_pusher() -> tuple[str, str] | None:
+    """שואל את Kick מה מפתח הצ'אט הנוכחי (כמו שהאתר שלהם עושה). נשמר ל-10 דקות."""
+    if _live_key["opt"] and time.time() - _live_key["at"] < 600:
+        return _live_key["opt"]
+    try:
+        from curl_cffi import requests as creq
+        r = creq.post("https://web.kick.com/api/v1/realtime/connection", impersonate="chrome", timeout=20,
+                      json={"client": {"id": "clipbot", "type": "web"},
+                            "capabilities": {"accepted_providers": [{"provider": "pusher"}]}})
+        if r.status_code == 200:
+            d = r.json()
+            d = d.get("data", d) if isinstance(d, dict) else {}
+            key = d.get("app_key") or (d.get("pusher") or {}).get("app_key")
+            cl = d.get("cluster") or (d.get("pusher") or {}).get("cluster") or "us2"
+            if key:
+                _live_key.update(at=time.time(), opt=(str(key), str(cl)))
+                return _live_key["opt"]
+        log.debug("Kick realtime -> %s %s", r.status_code, r.text[:200])
+    except Exception as e:  # noqa: BLE001
+        log.debug("Kick realtime error: %s", e)
+    return None
 
 
 class ChatLogger:
@@ -55,7 +80,8 @@ class ChatLogger:
         self.chatroom_id = chatroom_id
         self.out_file = out_file
         # Kick מחליפים מדי פעם את המפתח/השרת של הצ'אט – מנסים כמה אפשרויות ונשארים עם מה שעובד
-        self.options = list(dict.fromkeys([(pusher_key, cluster)] + _PUSHER_FALLBACKS))
+        self.options = list(dict.fromkeys(_PUSHER_FALLBACKS + [(pusher_key, cluster)]))
+        self._refresh_options()
         self.url = self._url(*(_working_pusher[0] if _working_pusher else self.options[0]))
         self._last_warn = 0.0
         self._stop = threading.Event()
@@ -65,6 +91,14 @@ class ChatLogger:
     def _url(key: str, cluster: str) -> str:
         return (f"wss://ws-{cluster}.pusher.com/app/{key}"
                 "?protocol=7&client=js&version=8.4.0&flash=false")
+
+    def _refresh_options(self) -> bool:
+        """מוסיף בראש הרשימה את המפתח העדכני מ-Kick. True אם הוא חדש."""
+        live = current_pusher()
+        if live and (not self.options or self.options[0] != live):
+            self.options = [live] + [o for o in self.options if o != live]
+            return True
+        return False
 
     def _next_option(self) -> None:
         cur = next((o for o in self.options if self._url(*o) == self.url), self.options[0])
@@ -134,7 +168,12 @@ class ChatLogger:
                     fails = getattr(self, "_fails", 0) + 1
                     self._fails = fails
                     if "4001" in str(e) or "not in this cluster" in str(e):
-                        self._next_option()  # מפתח/שרת לא נכון – מנסים את הבא מיד
+                        _working_pusher.clear()
+                        _live_key["at"] = 0.0            # Kick אולי החליפו מפתח – שואלים שוב
+                        if self._refresh_options():
+                            self.url = self._url(*self.options[0])
+                        else:
+                            self._next_option()  # מפתח/שרת לא נכון – מנסים את הבא מיד
                         wait = 5 if fails < len(self.options) else min(600, 30 * fails)
                     else:
                         wait = min(300, 10 * fails)

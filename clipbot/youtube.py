@@ -164,6 +164,12 @@ def upload(service, video: Path, title: str, description: str, tags: list[str],
                 time.sleep(2 ** retries)
                 continue
             raise
+        except (OSError, TimeoutError) as e:   # האינטרנט נפל לרגע – ממשיכים מאיפה שעצרנו, לא מההתחלה
+            if retries >= 8:
+                raise
+            retries += 1
+            log.info("  📶 ההעלאה נקטעה (%s) – ממשיך מאיפה שעצרתי בעוד %d שניות", str(e)[:60], 5 * retries)
+            time.sleep(5 * retries)
     vid = resp["id"]
     log.info("✅ הועלה: https://youtu.be/%s%s", vid,
              f" (יתפרסם אוטומטית ב-{when.strftime('%d/%m %H:%M')} – שעת שיא)" if when else "")
@@ -203,6 +209,20 @@ def push_thumbnail(service, video_id: str, thumbnail: Path) -> None:
                 time.sleep(3 * (attempt + 1))
                 continue
             raise
+
+
+def update_meta(cfg: dict, video_id: str, title: str, description: str, tags: list[str]) -> None:
+    """משנה כותרת/תיאור/תגיות של סרטון שכבר ביוטיוב (שומר את שאר הפרטים כמו שהם)."""
+    service = get_service(cfg)
+    items = service.videos().list(part="snippet", id=video_id).execute().get("items", [])
+    if not items:
+        raise RuntimeError("הסרטון לא נמצא ביוטיוב (נמחק שם?)")
+    sn = items[0]["snippet"]
+    body = {"id": video_id, "snippet": {
+        "title": _clean(title)[:100], "description": _clean(description)[:4900], "tags": _safe_tags(tags),
+        "categoryId": sn.get("categoryId", cfg["youtube"].get("category_id", "20")),
+        **{k: sn[k] for k in ("defaultLanguage", "defaultAudioLanguage") if k in sn}}}
+    service.videos().update(part="snippet", body=body).execute()
 
 
 def set_thumbnail(cfg: dict, video_id: str, thumbnail: Path) -> None:
