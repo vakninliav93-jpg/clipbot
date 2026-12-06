@@ -380,6 +380,15 @@ class ClipService:
                 log.info("🔁 ממשיך לעבד הקלטה שלא עובדה: %s", d.name)
                 self.enqueue(d)
 
+    def _has_strong_short(self, name: str) -> bool:
+        """שורט עם ציון 8+ שעוד לא נעשה ממנו "סיפור מלא" – כדאי לשמור את ההקלטה עוד קצת."""
+        try:
+            clips = json.loads((Path(self.cfg["paths"]["output"]) / name / "clips.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return any(c.get("kind") == "short" and int(c.get("score") or 0) >= 8 and c.get("story_index") is None
+                   for c in clips)
+
     def cleanup_old(self) -> None:
         week = time.time() - 7 * 86400           # סל המחזור של הקליפים – נמחק באמת אחרי שבוע
         for t in Path(self.cfg["paths"]["output"]).glob("*/_trash/*"):
@@ -390,8 +399,16 @@ class ClipService:
                 pass
         hours = float(self.cfg["watch"].get("delete_recording_after_days", 1)) * 24
         cutoff = time.time() - hours * 3600
+        try:   # יש מקום בדיסק? אז שומרים יותר זמן הקלטות עם שורט חזק – בשביל "📺 הסיפור המלא"
+            roomy = shutil.disk_usage(self.cfg["paths"]["recordings"]).free > 40e9
+        except OSError:
+            roomy = False
+        from . import fullstory
+        busy = {k.split("/")[0] for k, v in fullstory.jobs.items() if v in ("working", "waiting")}
         for d in Path(self.cfg["paths"]["recordings"]).iterdir():
             if (d.is_dir() and d.stat().st_mtime < cutoff
-                    and d.name not in self.processing and d.name not in self.queued):
+                    and d.name not in self.processing and d.name not in self.queued and d.name not in busy):
+                if roomy and d.stat().st_mtime > time.time() - 72 * 3600 and self._has_strong_short(d.name):
+                    continue
                 log.info("🗑 מוחק הקלטה מלאה ישנה (הקליפים נשארים): %s", d.name)
                 shutil.rmtree(d, ignore_errors=True)
